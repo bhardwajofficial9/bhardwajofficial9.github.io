@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Savera</title>
+<meta name="description" content="Tasks, supplier payments, card and loan dues, expenses and reminders in one place.">
+<meta name="theme-color" content="#16203f">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Figtree:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <a class="brand" href="#home">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11" fill="#16203f"/><path d="M9 33a15 15 0 0 1 30 0" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round"/><circle cx="33" cy="20.5" r="4.4" fill="#ffd95a"/><path d="M7 37.5h34" stroke="#fff" stroke-opacity=".6" stroke-width="2.2" stroke-linecap="round"/></svg>
+      <span>Savera</span>
+    </a>
+    <nav aria-label="Sections">
+      <a data-nav="home" href="#home">Home</a>
+      <a data-nav="tasks" href="#tasks">Tasks</a>
+      <a data-nav="payments" href="#payments">Supplier payments</a>
+      <a data-nav="cards" href="#cards">Cards &amp; loans</a>
+      <a data-nav="expenses" href="#expenses">Expenses</a>
+      <a data-nav="reminders" href="#reminders">Reminders <span class="alert-count" hidden></span></a>
+      <a data-nav="settings" href="#settings">Settings</a>
+    </nav>
+    <p class="side-foot" id="sideSync"></p>
+  </aside>
+
+  <main>
+    <!-- HOME -->
+    <section class="view" id="v-home">
+      <div class="sky" id="sky" data-phase="day">
+        <div class="sky-copy">
+          <p class="sky-date" id="skyDate"></p>
+          <h1 id="greet"></h1>
+          <p class="sky-line" id="skyLine"></p>
+          <p class="sky-next" id="skyNext"></p>
+        </div>
+        <svg id="arc" role="img" aria-label="Today as an arc from 5 am to 11 pm, with your reminders marked on it"></svg>
+      </div>
+
+      <div id="alertStrip"></div>
+
+      <div class="lanes" id="homeLanes"></div>
+
+      <div class="trio">
+        <div class="pane">
+          <h3>To pay in the next 7 days</h3>
+          <div id="homePay"></div>
+          <a class="more" href="#payments">All supplier payments</a>
+        </div>
+        <div class="pane">
+          <h3>Debt-free by</h3>
+          <div class="pane-big serif" id="debtBig"></div>
+          <p class="muted small" id="debtSub"></p>
+          <a class="more" href="#cards">Cards &amp; loans</a>
+        </div>
+        <div class="pane">
+          <h3 id="spendHead">Spent this month</h3>
+          <div class="pane-big" id="spendBig"></div>
+          <div class="bars" id="homeBars"></div>
+          <a class="more" href="#expenses">All expenses</a>
+        </div>
+      </div>
+    </section>
+
+    <!-- TASKS -->
+    <section class="view" id="v-tasks">
+      <header class="vh"><h2>Tasks</h2><p class="muted">Three desks. Work that arrives by mail lands in Office work.</p></header>
+      <form class="panel add" id="taskForm">
+        <fieldset class="seg">
+          <legend class="sr">Which desk</legend>
+          <label class="office"><input type="radio" name="lane" value="office" checked><span>Office work</span></label>
+          <label class="business"><input type="radio" name="lane" value="business"><span>Business</span></label>
+          <label class="personal"><input type="radio" name="lane" value="personal"><span>Personal</span></label>
+        </fieldset>
+        <div class="f wide"><label for="taskTitle">Task</label><input id="taskTitle" required maxlength="200" autocomplete="off" placeholder="What needs doing?"></div>
+        <div class="f"><label for="taskDue">Due date</label><input id="taskDue" type="date"></div>
+        <div class="f"><label for="taskRemind">Remind me at</label><input id="taskRemind" type="datetime-local"></div>
+        <div class="f narrow"><label for="taskPri">Priority</label><select id="taskPri"><option value="normal">Normal</option><option value="high">High</option></select></div>
+        <button class="primary" type="submit">Add task</button>
+      </form>
+      <div class="mailbar" id="mailBar"></div>
+      <div class="lanes" id="board"></div>
+    </section>
+
+    <!-- SUPPLIER PAYMENTS -->
+    <section class="view" id="v-payments">
+      <header class="vh"><h2>Supplier payments</h2><p class="muted" id="payTotal"></p></header>
+      <form class="panel add" id="payForm">
+        <div class="f wide"><label for="paySupplier">Supplier</label><input id="paySupplier" list="supplierNames" required maxlength="120" autocomplete="off" placeholder="Who do you have to pay?"></div>
+        <div class="f"><label for="payAmount">Amount (₹)</label><input id="payAmount" type="number" min="1" step="any" required></div>
+        <div class="f"><label for="payDue">Pay by</label><input id="payDue" type="date" required></div>
+        <div class="f wide"><label for="payNote">Invoice no. or note</label><input id="payNote" maxlength="200" autocomplete="off"></div>
+        <div class="f"><label for="payRemind">Reminder</label><select id="payRemind"><option value="1">1 day before, 10 am</option><option value="3">3 days before, 10 am</option><option value="0">On the day, 10 am</option><option value="">No reminder</option></select></div>
+        <button class="primary" type="submit">Add payment</button>
+      </form>
+      <datalist id="supplierNames"></datalist>
+      <div class="chips" id="supplierTotals"></div>
+      <div class="list" id="payList"></div>
+      <details class="done-box" id="paidBox" hidden><summary id="paidSum">Paid</summary><div class="list" id="paidList"></div></details>
+    </section>
+
+    <!-- CARDS & LOANS -->
+    <section class="view" id="v-cards">
+      <header class="vh"><h2>Cards and loans</h2><p class="muted">Every due date in one place, and a plan to finish them.</p></header>
+      <div class="panel plan">
+        <h3>Payoff plan</h3>
+        <div class="f" style="max-width:280px"><label for="extra">Extra you can pay each month (₹)</label><input id="extra" type="number" min="0" step="500" value="0"></div>
+        <p id="planText"></p>
+        <ol class="order" id="planOrder"></ol>
+      </div>
+      <form class="panel add" id="accForm">
+        <div class="f wide"><label for="accName">Name</label><input id="accName" required maxlength="120" autocomplete="off" placeholder="Bank or card name"></div>
+        <div class="f"><label for="accType">Type</label><select id="accType"><option value="card">Credit card</option><option value="loan">Loan</option></select></div>
+        <div class="f"><label for="accOut">Outstanding (₹)</label><input id="accOut" type="number" min="0" step="any" required></div>
+        <div class="f"><label for="accApr">Interest % a year</label><input id="accApr" type="number" min="0" max="100" step="any" required></div>
+        <div class="f"><label for="accMin">Minimum due or EMI (₹)</label><input id="accMin" type="number" min="0" step="any" required></div>
+        <div class="f"><label for="accDay">Due day of month</label><input id="accDay" type="number" min="1" max="31" step="1" required></div>
+        <div class="f"><label for="accRemind">Reminder</label><select id="accRemind"><option value="3">3 days before and on the day</option><option value="1">1 day before and on the day</option><option value="0">Only on the day</option><option value="off">No reminder</option></select></div>
+        <label class="check wide"><input id="accPaid" type="checkbox"><span>This month's payment is already made</span></label>
+        <button class="primary" type="submit">Add card or loan</button>
+      </form>
+      <div class="list" id="accList"></div>
+    </section>
+
+    <!-- EXPENSES -->
+    <section class="view" id="v-expenses">
+      <header class="vh"><h2>Expenses</h2></header>
+      <form class="panel add" id="expForm">
+        <div class="f"><label for="expAmount">Amount (₹)</label><input id="expAmount" type="number" min="1" step="any" required></div>
+        <div class="f"><label for="expCat">Category</label><select id="expCat"></select></div>
+        <div class="f"><label for="expDate">Date</label><input id="expDate" type="date" required></div>
+        <div class="f wide"><label for="expNote">Note</label><input id="expNote" maxlength="200" autocomplete="off"></div>
+        <button class="primary" type="submit">Add expense</button>
+      </form>
+      <div class="monthbar">
+        <button type="button" id="expPrev" aria-label="Previous month">&larr;</button>
+        <h3 id="expHead"></h3>
+        <button type="button" id="expNext" aria-label="Next month">&rarr;</button>
+      </div>
+      <div class="bars" id="expBars"></div>
+      <div class="list" id="expList"></div>
+    </section>
+
+    <!-- REMINDERS -->
+    <section class="view" id="v-reminders">
+      <header class="vh"><h2>Reminders</h2><p class="muted">Tasks, payments and bills with a reminder show up here. You can also add one on its own.</p></header>
+      <div class="panel">
+        <h3>How reminders reach you</h3>
+        <p id="notifState"></p>
+        <div class="btn-row">
+          <button type="button" class="primary" id="notifEnable">Turn on notifications</button>
+          <button type="button" id="notifTest">Send a test</button>
+        </div>
+        <label class="check"><input type="checkbox" id="emailRem"><span>Also email me each reminder, so it arrives even when this app is closed</span></label>
+        <p class="muted small" id="emailRemNote"></p>
+      </div>
+      <form class="panel add" id="remForm">
+        <div class="f wide"><label for="remTitle">Remind me to</label><input id="remTitle" required maxlength="160" autocomplete="off" placeholder="Pay the electricity bill"></div>
+        <div class="f"><label for="remAt">When</label><input id="remAt" type="datetime-local" required></div>
+        <div class="f narrow"><label for="remRepeat">Repeat</label><select id="remRepeat"><option value="none">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option></select></div>
+        <button class="primary" type="submit">Add reminder</button>
+      </form>
+      <h3>Rang recently</h3>
+      <div class="list" id="alertList"></div>
+      <h3>Coming up in the next 30 days</h3>
+      <div class="list" id="upcomingList"></div>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="v-settings">
+      <header class="vh"><h2>Settings</h2></header>
+      <div class="panel">
+        <h3>Your name</h3>
+        <div class="f" style="max-width:320px"><label for="nameInput">Shown in the greeting on Home</label><input id="nameInput" maxlength="40" autocomplete="off"></div>
+      </div>
+
+      <div class="panel" id="gmailPanel">
+        <h3>Gmail to Office work</h3>
+        <p id="gmailState"></p>
+        <div id="gmailSetup">
+          <ol class="steps">
+            <li>Press <button type="button" id="copyScript">Copy connector script</button> <span class="muted" id="copyState"></span></li>
+            <li>Open <a href="https://script.new" target="_blank" rel="noopener">script.new</a> while signed in to the Gmail account you get work mail on. Delete the code shown there, paste the script, and press Save.</li>
+            <li>Press <b>Deploy</b>, then <b>New deployment</b>. Click the gear and choose <b>Web app</b>. Set "Execute as" to <b>Me</b> and "Who has access" to <b>Anyone</b>. Press Deploy.</li>
+            <li>Google asks you to authorise the script. Pick your account, press <b>Advanced</b>, then <b>Go to the project (unsafe)</b>, then <b>Allow</b>. Google shows that warning for every personal script it has not reviewed.</li>
+            <li>Copy the <b>Web app URL</b> it gives you and paste it below.</li>
+          </ol>
+          <details><summary>See the script before you paste it</summary><textarea id="scriptText" readonly rows="12" aria-label="Connector script"></textarea></details>
+          <form class="add" id="gmailForm">
+            <div class="f wide"><label for="gmailUrl">Web app URL</label><input id="gmailUrl" type="url" required placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
+            <button class="primary" type="submit" id="gmailConnect">Connect</button>
+          </form>
+          <p class="muted small">The script runs inside your own Google account. It reads the subject, sender and first lines of recent inbox mail, and emails your reminders to you. It only answers requests that carry your private key, which is already inside the copied script. Google's permission screen lists full Gmail access because its script service has no narrower level. You can delete the script from script.google.com at any time.</p>
+        </div>
+        <div id="gmailOn" hidden>
+          <form class="add" id="gmailOpts">
+            <div class="f wide"><label for="gmailQuery">Which mail becomes a task (a Gmail search)</label><input id="gmailQuery" maxlength="200" autocomplete="off"></div>
+            <button type="submit">Save search</button>
+            <button type="button" id="gmailSync">Check now</button>
+            <button type="button" id="gmailOff">Disconnect</button>
+          </form>
+          <p class="muted small">Mail is checked every 5 minutes while this app is open. Each new thread becomes one task in Office work, with a link back to the mail.</p>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h3>Backup</h3>
+        <p class="muted" id="storeNote">Everything you enter is saved in this browser on this device.</p>
+        <div class="btn-row">
+          <button type="button" id="exportBtn">Download a backup file</button>
+          <label class="filebtn" for="importFile">Restore from a backup file</label>
+          <input class="sr" type="file" id="importFile" accept="application/json,.json">
+        </div>
+        <p class="muted small">The backup file includes your Gmail connector link and key. Keep it private.</p>
+      </div>
+
+      <div class="panel" id="installRow" hidden>
+        <h3>Install as an app</h3>
+        <p class="muted">Opens in its own window, with its own icon.</p>
+        <div class="btn-row"><button type="button" class="primary" id="installBtn">Install Savera</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<nav class="tabbar" aria-label="Sections">
+  <a data-nav="home" href="#home">Home</a>
+  <a data-nav="tasks" href="#tasks">Tasks</a>
+  <a data-nav="payments" href="#payments">Suppliers</a>
+  <a data-nav="cards" href="#cards">Cards</a>
+  <a data-nav="expenses" href="#expenses">Expenses</a>
+  <a data-nav="reminders" href="#reminders">Reminders <span class="alert-count" hidden></span></a>
+  <a data-nav="settings" href="#settings">Settings</a>
+</nav>
+
+<dialog id="taskDlg" aria-labelledby="taskDlgHead">
+  <form id="taskDlgForm">
+    <h2 id="taskDlgHead">Edit task</h2>
+    <div class="f"><label for="tdTitle">Task</label><input id="tdTitle" required maxlength="200" autocomplete="off"></div>
+    <div class="two">
+      <div class="f"><label for="tdLane">Desk</label><select id="tdLane"><option value="office">Office work</option><option value="business">Business</option><option value="personal">Personal</option></select></div>
+      <div class="f"><label for="tdPri">Priority</label><select id="tdPri"><option value="normal">Normal</option><option value="high">High</option></select></div>
+    </div>
+    <div class="f"><label for="tdDue">Due date</label><input id="tdDue" type="date"></div>
+    <div class="f"><label for="tdNote">Note</label><textarea id="tdNote" rows="3" maxlength="400"></textarea></div>
+    <p class="small" id="tdMail" hidden><a id="tdMailLink" target="_blank" rel="noopener">Open this mail in Gmail</a> <span class="muted" id="tdFrom"></span></p>
+    <div class="btns"><button type="button" class="danger" id="tdDelete">Delete</button><span class="grow"></span><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="remDlg" aria-labelledby="remDlgTitle">
+  <form id="remDlgForm">
+    <h2 id="remDlgTitle">Remind me</h2>
+    <div class="chips" id="remQuick"></div>
+    <div class="f"><label for="remDlgAt">Remind me at</label><input id="remDlgAt" type="datetime-local" required></div>
+    <p class="small err" id="remDlgErr" hidden>Pick a time that is still ahead.</p>
+    <p class="small"><a id="remDlgCal" target="_blank" rel="noopener">Also add it to Google Calendar</a></p>
+    <div class="btns"><button type="button" class="danger" id="remDlgClear">Remove reminder</button><span class="grow"></span><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save reminder</button></div>
+  </form>
+</dialog>
+
+<dialog id="payDlg" aria-labelledby="payDlgTitle">
+  <form id="payDlgForm">
+    <h2 id="payDlgTitle">Record payment</h2>
+    <div class="f"><label for="dlgPaid">Amount paid (₹)</label><input id="dlgPaid" type="number" min="0" step="any" required></div>
+    <div class="f"><label for="dlgOut">Outstanding after this payment (₹)</label><input id="dlgOut" type="number" min="0" step="any" required></div>
+    <p class="muted small">Check the new outstanding against your statement. Interest and charges change it.</p>
+    <div class="btns"><span class="grow"></span><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save payment</button></div>
+  </form>
+</dialog>
+
+<dialog id="confirmDlg" aria-labelledby="confirmMsg">
+  <div class="dlg-body">
+    <p id="confirmMsg"></p>
+    <div class="btns"><span class="grow"></span><button type="button" data-close>Cancel</button><button type="button" class="primary" id="confirmOk">OK</button></div>
+  </div>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
