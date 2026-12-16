@@ -1,6 +1,6 @@
 // Savera service worker: keeps the app opening when offline, and shows reminder notifications.
 const CACHE = "hisaab-desk-v1";
-const SHELL = ["./", "index.html", "styles.css", "app.js", "icon.svg", "icon-192.png", "manifest.webmanifest"];
+const SHELL = ["./", "index.html", "styles.css", "parse.js", "app.js", "icon.svg", "icon-192.png", "manifest.webmanifest"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

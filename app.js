@@ -796,6 +796,352 @@ function renderExpenses() {
     "No expenses in this month.");
 }
 
+/* ------------------------------------------------ expenses from a screenshot */
+// The picture is read in the browser by Tesseract.js, which is fetched from a public CDN the first time.
+// The picture itself is never uploaded. parse.js turns the text that was read into expense candidates.
+const OCR_SRC = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+const Parse = window.SaveraParse;
+let ocrLib = null, ocrWorker = null, digitWorker = null, ocrProgress = null, shotItems = [], shotBusy = false;
+
+function loadOcr() {
+  if (!ocrLib) ocrLib = new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = OCR_SRC;
+    el.onload = () => (window.Tesseract ? resolve(window.Tesseract) : reject(new Error("load_failed")));
+    el.onerror = () => { ocrLib = null; el.remove(); reject(new Error("load_failed")); };
+    document.head.append(el);
+  });
+  return ocrLib;
+}
+async function readCanvas(canvas) {
+  const T = await loadOcr();
+  if (!ocrWorker) ocrWorker = T.createWorker("eng", 1, {logger: m => { if (ocrProgress && m.status === "recognizing text") ocrProgress(m.progress); }});
+  let worker;
+  try { worker = await ocrWorker; } catch (e) { ocrWorker = null; throw new Error("load_failed"); }
+  return (await worker.recognize(canvas)).data;
+}
+// Draws the picture at a size the reader handles well: small screenshots are enlarged, huge ones reduced.
+async function fileToCanvas(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = () => reject(new Error("bad_image")); img.src = url; });
+    const w = img.naturalWidth, ht = img.naturalHeight;
+    if (!w || !ht) throw new Error("bad_image");
+    let scale = w < 1100 ? Math.min(3, 1100 / w) : w > 2200 ? 2200 / w : 1;
+    if (ht * scale > 7000) scale = 7000 / ht;
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(ht * scale));
+    const ctx = c.getContext("2d", {willReadFrequently: true});
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } finally { URL.revokeObjectURL(url); }
+}
+// Where the ink is in one piece of the picture.
+function inkOf(ctx, x, y, w, h) {
+  const px = ctx.getImageData(x, y, w, h).data, gray = new Uint8Array(w * h);
+  for (let p = 0, q = 0; q < gray.length; p += 4, q++) gray[q] = (px[p] * 77 + px[p + 1] * 150 + px[p + 2] * 29) >> 8;
+  return Parse.inkMask(gray, w, h);
+}
+// Sorts the shapes of one amount into digits (the tall ones) and separators (the small ones), and
+// works out how many digits follow the decimal point. cut drops shapes off the end, for "500/-".
+function amountShapes(shapes, cut) {
+  const list = cut ? shapes.slice(0, Math.max(1, shapes.length - cut)) : shapes;
+  const tall = Math.max(...list.map(g => g.y1 - g.y0 + 1));
+  const digits = list.filter(g => g.y1 - g.y0 + 1 >= tall * 0.62);
+  const base = Math.max(...digits.map(g => g.y1));
+  let dec = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    const g = list[i];
+    if (digits.indexOf(g) >= 0) continue;
+    const after = digits.filter(d => d.x0 > g.x1).length;
+    if (!after) continue; // a full stop after the amount
+    // a point sits on the line and is about square; a comma hangs below the line
+    if (after <= 2 && g.y1 <= base + tall * 0.1 && g.y1 - g.y0 + 1 <= (g.x1 - g.x0 + 1) * 1.5) dec = after;
+    break;
+  }
+  return {digits, dec, tall};
+}
+// Reads amounts a second time, digits only. The reader has two habits that ruin amounts: it merges
+// repeated digits ("11" becomes "1"), and it expects commas every three digits, so "1,10,000" comes back
+// as "1,170,000". So each amount is redrawn clean, black on white, with its digits spaced apart and its
+// commas left out, on its own row of a sheet, and read by a second reader that only knows 0-9.
+const DIGIT_ROW = 110;
+async function readDigitStrips(jobs) {
+  const T = await loadOcr();
+  if (!digitWorker) digitWorker = T.createWorker("eng", 1).then(async wk => {
+    await wk.setParameters({tessedit_char_whitelist: "0123456789", tessedit_pageseg_mode: "6"});
+    return wk;
+  });
+  let worker;
+  try { worker = await digitWorker; } catch (e) { digitWorker = null; throw new Error("load_failed"); }
+  const results = jobs.map(() => ({text: "", conf: 0}));
+  for (let from = 0; from < jobs.length; from += 40) {
+    const part = jobs.slice(from, from + 40);
+    const sheet = document.createElement("canvas");
+    sheet.width = Math.ceil(Math.max(...part.map(j => j.digits.reduce((sum, g) => sum + (g.x1 - g.x0 + 1) * j.scale + 22, 0)))) + 60;
+    sheet.height = part.length * DIGIT_ROW;
+    const sx = sheet.getContext("2d");
+    sx.fillStyle = "#fff"; sx.fillRect(0, 0, sheet.width, sheet.height);
+    sx.imageSmoothingQuality = "high";
+    part.forEach((j, i) => {
+      const c = document.createElement("canvas");
+      c.width = j.w; c.height = j.h;
+      const cx = c.getContext("2d"), img = cx.createImageData(j.w, j.h);
+      for (let k = 0; k < j.mask.length; k++) {
+        const v = j.mask[k] ? 0 : 255;
+        img.data[k * 4] = img.data[k * 4 + 1] = img.data[k * 4 + 2] = v; img.data[k * 4 + 3] = 255;
+      }
+      cx.putImageData(img, 0, 0);
+      let x = 30;
+      j.digits.forEach((g, n) => {
+        const gw = g.x1 - g.x0 + 1;
+        if (n) x += Math.min((g.x0 - j.digits[n - 1].x1 - 1) * j.scale, 12) + 10; // the gap that was there, and a little more
+        sx.drawImage(c, g.x0, 0, gw, j.h, x, i * DIGIT_ROW + 25, gw * j.scale, j.h * j.scale);
+        x += gw * j.scale;
+      });
+    });
+    const data = (await worker.recognize(sheet)).data;
+    (data.lines || []).forEach(ln => {
+      if (!ln.bbox) return;
+      const row = Math.floor((ln.bbox.y0 + ln.bbox.y1) / 2 / DIGIT_ROW), text = String(ln.text || "").replace(/\D/g, "");
+      if (results[from + row] && text.length > results[from + row].text.length) results[from + row] = {text, conf: ln.confidence || 0};
+    });
+  }
+  return results;
+}
+const withPoint = (d, dec) => (dec && d.length > dec ? d.slice(0, -dec) + "." + d.slice(-dec) : d);
+// The reader was never taught the rupee sign. It turns "₹2,400" into "32,400" or "%2,400", and now and
+// then swallows the digit after the sign. So each sign is found by its shape, and every amount is read a
+// second time, digits only. Returns the lines as {text, bbox, words} with the amounts put right; a word is
+// marked unsure when the two readings and the number of shapes in the picture do not agree.
+async function restoreRupees(canvas, lines) {
+  const ctx = canvas.getContext("2d"), jobs = [];
+  const out = lines.map(ln => ({
+    text: String(ln.text || ""), bbox: ln.bbox,
+    words: (ln.words || []).map(w => ({text: String(w.text || ""), bbox: w.bbox}))
+  }));
+  const addJob = (job, x0, y0, x1, y1, first) => {
+    if (x1 - x0 < 4 || y1 - y0 < 9) return false;
+    const mask = inkOf(ctx, x0, y0, x1 - x0, y1 - y0), shapes = Parse.glyphBoxes(mask, x1 - x0, y1 - y0);
+    if (!shapes.length) return false;
+    const tail = /\d/.test(first) ? (/[\/\-*)\]:;]+$/.exec(first) || [""])[0].length : 0;
+    const part = amountShapes(shapes, tail);
+    jobs.push(Object.assign(job, part, {first, mask, w: x1 - x0, h: y1 - y0, scale: Math.max(0.2, Math.min(4, 40 / part.tall, 70 / (y1 - y0)))}));
+    return true;
+  };
+  out.forEach((ln, li) => {
+    const taken = {};
+    ln.words.forEach((w, wi) => {
+      const b = w.bbox;
+      if (!b || taken[wi] || b.y1 - b.y0 < 9) return;
+      const ht = b.y1 - b.y0, prev = ln.words[wi - 1], next = ln.words[wi + 1];
+      // the word itself, and for a number a little room to its left, where a sign the reader dropped would be
+      let left = Math.max(0, b.x0 - 2);
+      if (/^\D{0,2}\d/.test(w.text)) {
+        left = Math.max(0, b.x0 - Math.round(ht * 1.5));
+        if (prev && prev.bbox) left = Math.max(left, Math.min(b.x0, prev.bbox.x1 + 1));
+      }
+      const top = Math.max(0, b.y0 - 2), right = Math.min(canvas.width, b.x1 + 3), bottom = Math.min(canvas.height, b.y1 + 3);
+      const rw = right - left, rh = bottom - top;
+      if (rw < 6 || rh < 9) return;
+      const mask = inkOf(ctx, left, top, rw, rh), glyphs = Parse.glyphBoxes(mask, rw, rh);
+      let k = -1;
+      for (let i = 0; i < glyphs.length && i < 3 && k < 0; i++) {
+        const rest = glyphs.slice(i + 1);
+        const refH = rest.length ? Math.max(...rest.map(g => g.y1 - g.y0 + 1)) : (next && next.bbox ? (next.bbox.y1 - next.bbox.y0) * 0.9 : 0);
+        if (refH && Parse.isRupeeGlyph(mask, rw, glyphs[i], refH)) k = i;
+      }
+      if (k < 0) {
+        // no sign: a plain number is still read twice
+        if (/^[-+]?[\d,.]*\d[\d,.]*$/.test(w.text) && w.text.replace(/\D/g, "").length >= 2 && w.text.length <= 16) {
+          addJob({li, wi, sign: false}, Math.max(0, b.x0 - 2), top, right, bottom, w.text);
+        }
+        return;
+      }
+      const sign = glyphs[k], signH = sign.y1 - sign.y0 + 1, bbox = {x0: left + sign.x0, y0: b.y0, x1: b.x1, y1: b.y1};
+      if (k < glyphs.length - 1) {
+        addJob({li, wi, sign: true, drop: 1, bbox}, left + sign.x1 + 2, top, right, bottom, w.text);
+      } else if (next && next.bbox && next.bbox.x0 - (left + sign.x1) <= signH * 1.6) {
+        // the sign stands alone, as in "₹ 299": the amount is the next word
+        const nb = next.bbox;
+        bbox.x1 = nb.x1; bbox.y0 = Math.min(b.y0, nb.y0); bbox.y1 = Math.max(b.y1, nb.y1);
+        if (addJob({li, wi, sign: true, drop: 2, bbox}, Math.max(left + sign.x1 + 2, nb.x0 - 2), Math.max(0, nb.y0 - 2),
+          Math.min(canvas.width, nb.x1 + 3), Math.min(canvas.height, nb.y1 + 3), next.text)) taken[wi + 1] = true;
+      }
+    });
+  });
+  if (jobs.length) {
+    const read = await readDigitStrips(jobs);
+    for (let i = jobs.length - 1; i >= 0; i--) { // backwards, so earlier word positions stay right
+      const j = jobs[i], d = read[i].text, words = out[j.li].words, n = j.digits.length;
+      const firstDigits = j.first.replace(/\D/g, ""), exact = d.length === n;
+      if (j.sign) {
+        let text = "";
+        if (d && (firstDigits || (exact && read[i].conf >= 60))) text = "₹" + withPoint(d, j.dec);
+        else if (firstDigits) text = "₹" + j.first.replace(/^\D+/, ""); // nothing came back: keep the first reading
+        else continue; // not an amount after all
+        words.splice(j.wi, j.drop, {text, bbox: j.bbox, unsure: !d || !exact});
+      } else if (exact && d !== firstDigits) {
+        // the second reading fits the shapes in the picture and the first does not
+        const num = Number(withPoint(d, j.dec));
+        words[j.wi].text = (/^[-+]/.exec(j.first) || [""])[0] + num.toLocaleString("en-IN", {minimumFractionDigits: j.dec, maximumFractionDigits: j.dec});
+        if (firstDigits.length === n) words[j.wi].unsure = true; // same length, different digits: one of them is wrong
+      } else if (!exact && firstDigits.length !== n) words[j.wi].unsure = true;
+    }
+  }
+  out.forEach(ln => { if (ln.words.length) ln.text = ln.words.map(w => w.text).join(" "); });
+  return out;
+}
+// The word in a line that holds a given amount.
+function wordOf(ln, raw) {
+  const digits = raw.replace(/,/g, "");
+  return ((ln && ln.words) || []).find(wd => wd && wd.bbox && String(wd.text || "").replace(/[^\d.]/g, "").indexOf(digits) >= 0);
+}
+// A strip of the picture showing the line an amount was read from, with that amount boxed.
+function cropLine(src, ln, raw) {
+  const b = ln && ln.bbox;
+  if (!b || !(b.x1 > b.x0) || !(b.y1 > b.y0)) return null;
+  const word = wordOf(ln, raw);
+  let x = Math.max(0, b.x0 - 14), right = Math.min(src.width, b.x1 + 14);
+  if (word) {
+    // a long line is cut down to the amount and a few words before it, so it stays readable on a phone
+    const wh = Math.max(12, word.bbox.y1 - word.bbox.y0);
+    x = Math.max(x, Math.round(word.bbox.x0 - wh * 7)); right = Math.min(right, Math.round(word.bbox.x1 + wh * 3));
+  }
+  const y = Math.max(0, b.y0 - 10), w = right - x, ht = Math.min(src.height, b.y1 + 10) - y;
+  if (w < 4 || ht < 4) return null;
+  const scale = Math.min(1, 900 / w, 128 / ht);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w * scale)); c.height = Math.max(1, Math.round(ht * scale));
+  const ctx = c.getContext("2d");
+  ctx.drawImage(src, x, y, w, ht, 0, 0, c.width, c.height);
+  if (word) {
+    ctx.strokeStyle = "#e0245e"; ctx.lineWidth = 2;
+    ctx.strokeRect((word.bbox.x0 - x) * scale - 3, (word.bbox.y0 - y) * scale - 3, (word.bbox.x1 - word.bbox.x0) * scale + 6, (word.bbox.y1 - word.bbox.y0) * scale + 6);
+  }
+  c.className = "shot-crop";
+  c.setAttribute("role", "img");
+  c.setAttribute("aria-label", "From the picture: " + String(ln.text || "").trim());
+  return c;
+}
+function shotError(err) {
+  const m = err && err.message;
+  if (m === "bad_image") return "That file could not be opened as a picture.";
+  if (m === "load_failed") return "The reader could not be downloaded. Check the internet connection and try again.";
+  return "The picture could not be read. Try again, or add the expense by hand above.";
+}
+async function readShots(files) {
+  files = files.filter(f => f && /^image\//.test(f.type));
+  if (!files.length) return;
+  if (shotBusy) { toast("Still reading the last picture."); return; }
+  shotBusy = true;
+  const status = $("#shotStatus"), items = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const label = files.length > 1 ? "Reading picture " + (i + 1) + " of " + files.length : "Reading the picture";
+      status.textContent = label + "… the first time takes longer, the reader has to download.";
+      ocrProgress = p => { status.textContent = label + "… " + Math.round(p * 100) + "%"; };
+      const canvas = await fileToCanvas(files[i]);
+      const data = await readCanvas(canvas);
+      const read = (data.lines && data.lines.length ? data.lines : String(data.text || "").split("\n").map(t => ({text: t})))
+        .filter(l => l && String(l.text || "").trim());
+      const lines = await restoreRupees(canvas, read);
+      const full = lines.map(l => l.text.trim()).join("\n");
+      const dates = Parse.lineDates(lines), shotDate = Parse.findDate(full), payee = Parse.findPayee(full);
+      const cands = Parse.choose(Parse.findAmounts(lines));
+      const single = cands.filter(c => c.on).length <= 1; // one payment or one bill, rather than a list
+      cands.forEach(c => {
+        const own = Parse.cleanNote(c.text), word = wordOf(lines[c.line], c.raw);
+        items.push({
+          on: c.on, amount: c.value, flag: c.flag, text: c.text, unsure: !!(word && word.unsure),
+          category: Parse.guessCategory(single ? full : c.text),
+          note: cut(single ? (payee || own) : own, 80),
+          date: dates[c.line] || shotDate || todayISO(),
+          crop: cropLine(canvas, lines[c.line], c.raw)
+        });
+      });
+    }
+  } catch (err) {
+    status.textContent = shotError(err);
+    shotBusy = false; ocrProgress = null;
+    return;
+  }
+  shotBusy = false; ocrProgress = null;
+  shotItems = items;
+  status.textContent = items.length ? "Found " + items.length + (items.length === 1 ? " amount." : " amounts.") : "No amounts were found in that picture. Add the expense by hand above.";
+  renderShots();
+}
+function shotRow(it) {
+  const row = h("div", {class: "shot-row" + (it.on ? "" : " off")});
+  const cb = h("input", {type: "checkbox", class: "tick", "aria-label": "Include " + money(it.amount)});
+  cb.checked = it.on;
+  cb.addEventListener("change", () => { it.on = cb.checked; row.classList.toggle("off", !it.on); updateShotTotal(); });
+  const amt = h("input", {type: "number", class: "shot-amt", min: "0", step: "any", value: it.amount, "aria-label": "Amount in rupees"});
+  amt.addEventListener("input", () => { it.amount = +amt.value || 0; updateShotTotal(); });
+  const cat = h("select", {"aria-label": "Category"}, CATS.map(c => h("option", null, c)));
+  cat.value = it.category;
+  cat.addEventListener("change", () => { it.category = cat.value; });
+  const date = h("input", {type: "date", value: it.date, "aria-label": "Date"});
+  date.addEventListener("change", () => { it.date = date.value; });
+  const note = h("input", {class: "shot-note", value: it.note, maxlength: "200", placeholder: "Note", "aria-label": "Note", autocomplete: "off"});
+  note.addEventListener("input", () => { it.note = note.value; });
+  row.append(cb, h("div", {class: "shot-main"},
+    it.crop || h("span", {class: "shot-text"}, it.text),
+    h("div", {class: "shot-fields"}, amt, cat, date, note),
+    it.unsure ? h("span", {class: "small shot-check"}, "Check this number against the picture. A digit or the ₹ sign may have been missed.") : null,
+    it.flag ? h("span", {class: "small muted"}, "Left unticked: " + it.flag.charAt(0).toLowerCase() + it.flag.slice(1) + ".") : null));
+  return row;
+}
+const shotPicked = () => shotItems.filter(i => i.on && i.amount > 0);
+// Totals here keep the paise, so the sum matches the picture exactly.
+const inrExact = new Intl.NumberFormat("en-IN", {style: "currency", currency: "INR", minimumFractionDigits: 2, maximumFractionDigits: 2});
+const moneyExact = n => (Math.abs(n - Math.round(n)) < 0.005 ? money(n) : inrExact.format(n));
+function updateShotTotal() {
+  const on = shotPicked(), total = on.reduce((sum, i) => sum + i.amount, 0);
+  $("#shotTotal").textContent = on.length ? on.length + (on.length === 1 ? " amount" : " amounts") + " ticked · total " + moneyExact(total) : "Nothing ticked";
+  $("#shotAddEach").disabled = !on.length;
+  $("#shotAddEach").textContent = on.length === 1 ? "Add as an expense" : "Add each as an expense";
+  $("#shotAddOne").hidden = on.length < 2;
+}
+function renderShots() {
+  $("#shotReview").hidden = !shotItems.length;
+  $("#shotRows").replaceChildren(...shotItems.map(shotRow));
+  updateShotTotal();
+}
+function clearShots(message) {
+  shotItems = [];
+  renderShots();
+  $("#shotStatus").textContent = message || "";
+}
+function addShots(asOne) {
+  const on = shotPicked();
+  if (!on.length) return;
+  const total = on.reduce((sum, i) => sum + i.amount, 0), now = Date.now();
+  const dateOf = i => (validDate(i.date) ? i.date : todayISO());
+  if (asOne) {
+    const notes = Array.from(new Set(on.map(i => i.note.trim()).filter(Boolean)));
+    S.expenses.push({id: uid(), amount: Math.round(total * 100) / 100, category: on[0].category, date: dateOf(on[0]), note: cut(notes.join(", ") || on.length + " amounts from a screenshot", 200), created: now});
+  } else {
+    on.forEach(i => S.expenses.push({id: uid(), amount: i.amount, category: i.category, date: dateOf(i), note: i.note.trim(), created: now}));
+  }
+  const count = asOne ? 1 : on.length;
+  clearShots();
+  expOffset = 0;
+  commit();
+  toast(count + (count === 1 ? " expense" : " expenses") + " added · " + moneyExact(total) + ".");
+}
+$("#shotFile").addEventListener("change", e => { const files = Array.from(e.target.files || []); e.target.value = ""; readShots(files); });
+$("#shotAddEach").addEventListener("click", () => addShots(false));
+$("#shotAddOne").addEventListener("click", () => addShots(true));
+$("#shotCancel").addEventListener("click", () => clearShots());
+document.addEventListener("paste", e => {
+  if (location.hash !== "#expenses" || !e.clipboardData) return;
+  const files = Array.from(e.clipboardData.files || []).filter(f => /^image\//.test(f.type));
+  if (files.length) { e.preventDefault(); readShots(files); }
+});
+
 /* ---------------------------------------------------------- reminders view */
 let remTarget = null;
 function findRef(ref) {

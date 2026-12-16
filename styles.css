@@ -193,6 +193,22 @@ input[type="checkbox"],input[type="radio"]{width:auto}
 .bar{display:grid;grid-template-columns:84px minmax(0,1fr) auto;gap:10px;align-items:center;font-size:13px}
 .bar .track{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
 .bar .fill{height:100%;background:var(--accent);border-radius:4px}
+/* expenses from a screenshot */
+#shotReview{display:flex;flex-direction:column;gap:12px}
+.shot-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start;padding:12px 14px;border-bottom:1px solid var(--line)}
+.shot-row:last-child{border-bottom:0}
+.shot-row.off .shot-main{opacity:.55}
+.shot-row .tick{margin-top:4px}
+.shot-main{display:flex;flex-direction:column;gap:8px;min-width:0}
+.shot-crop{max-width:100%;height:auto;max-height:64px;align-self:flex-start;border-radius:6px;border:1px solid var(--line);background:#fff}
+.shot-text{font:400 12.5px var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.shot-fields{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.shot-fields input,.shot-fields select{width:auto;flex:1 1 130px}
+.shot-fields .shot-amt{flex:0 1 130px;font-weight:500}
+.shot-fields .shot-note{flex:3 1 200px}
+.shot-check{color:var(--warn);font-weight:500}
+.shot-foot{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.shot-total{font:500 17px var(--mono);font-variant-numeric:tabular-nums}
 .monthbar{display:flex;align-items:center;gap:12px}
 .monthbar h3{font:500 15px var(--mono);text-transform:none;letter-spacing:0;color:var(--ink)}
 .plan p{max-width:68ch}

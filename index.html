@@ -141,6 +141,29 @@
         <div class="f wide"><label for="expNote">Note</label><input id="expNote" maxlength="200" autocomplete="off"></div>
         <button class="primary" type="submit">Add expense</button>
       </form>
+
+      <div class="panel" id="shotPanel">
+        <h3>Add from a screenshot</h3>
+        <p class="muted small">Pick a screenshot of a payment, a bill or a statement, or paste one with Ctrl+V. The amounts are read on this device. The picture is not uploaded anywhere.</p>
+        <div class="btn-row">
+          <label class="filebtn" for="shotFile">Choose screenshots</label>
+          <input class="sr" type="file" id="shotFile" accept="image/*" multiple>
+          <span class="muted small" id="shotStatus" role="status"></span>
+        </div>
+        <div id="shotReview" hidden>
+          <p class="small">Check each amount against its picture strip before adding. Untick what is not an expense, and correct any number that was read wrong. A ₹ sign is sometimes read as a digit, so ₹2,400 can come out as 32,400.</p>
+          <div class="list" id="shotRows"></div>
+          <div class="shot-foot">
+            <p class="shot-total" id="shotTotal"></p>
+            <div class="btn-row">
+              <button type="button" class="primary" id="shotAddEach">Add each as an expense</button>
+              <button type="button" id="shotAddOne">Add as one expense</button>
+              <button type="button" class="ghost" id="shotCancel">Discard</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="monthbar">
         <button type="button" id="expPrev" aria-label="Previous month">&larr;</button>
         <h3 id="expHead"></h3>
@@ -286,6 +309,7 @@
 </dialog>
 
 <div id="toast" role="status" hidden></div>
+<script src="parse.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
