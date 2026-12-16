@@ -87,8 +87,8 @@ const Sync = window.SaveraSync; // sync.js: change stamps and the rules for join
 
 function blank() {
   return {
-    v: 1,
-    settings: {name: "", extra: 0, mailUrl: "", mailKey: "", mailEmail: "", mailQuery: DEFAULT_QUERY, emailReminders: true, lastMailSync: 0},
+    v: 2,
+    settings: {name: "", extra: 0, mailUrl: "", mailKey: "", mailEmail: "", mailQuery: DEFAULT_QUERY, emailReminders: false, lastMailSync: 0},
     tasks: [], payables: [], accounts: [], expenses: [], reminders: [], alerts: [],
     fired: {}, mailSeen: {},
     gone: {}, stamp: {},                    // deletions and setting changes, so other devices can follow them
@@ -112,6 +112,9 @@ function normalize(d) {
     const def = blank().settings;
     for (const f of Sync.FIELDS) if (b.settings[f] !== def[f]) b.stamp[f] = 1;
   }
+  // Up to version 1, emailing reminders was on unless switched off. The owner wants pop-ups only, so it is now
+  // off unless switched on. Data saved before that is turned off once; a later tick in Reminders is kept.
+  if (!(Number(d.v) >= 2)) { b.settings.emailReminders = false; b.stamp.emailReminders = 2; }
   if (plain(d.sync)) b.sync = {rev: typeof d.sync.rev === "string" ? d.sync.rev : "", dirty: !!d.sync.dirty, last: Number(d.sync.last) || 0};
   return b;
 }
@@ -355,7 +358,8 @@ const SCRIPT_TEMPLATE = String.raw`/**
  *   1. keep your Savera data in one file in your Google Drive, "Savera data.json",
  *      so that your phone and your computer show the same thing
  *   2. read the subject, sender and first lines of recent inbox mail
- *   3. email your reminders to you at the time you set
+ *   3. email your reminders to you at the time you set, but only if you
+ *      switch that on in the app (it is off unless you tick it)
  * It does not delete or change any mail, it only emails you, and the only
  * Drive file it reads or writes is the one it creates.
  */
@@ -741,14 +745,17 @@ function schedulePush() {
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => pushReminders(false), 4000);
 }
-// Hands the upcoming reminders to the script so it can email them while this app is closed.
+// Emailing reminders is off unless the user ticks it in Reminders. When it is on, this hands the upcoming
+// reminders to the script so it can email them while this app is closed.
 // "again" sends them even when nothing changed here, in case another device cleared them.
 async function pushReminders(again) {
   if (!S.settings.mailUrl) return;
+  const on = !!S.settings.emailReminders;
+  if (!on && !lastPush) return; // off, and this device never handed anything over: the script is left alone and never sets up its timer
   const from = Date.now() - 10 * 60000;
-  const items = S.settings.emailReminders ? allReminders().filter(r => r.at.getTime() > from).slice(0, 40).map(r => ({k: r.key, t: r.at.getTime(), s: cut(r.title, 80)})) : [];
+  const items = on ? allReminders().filter(r => r.at.getTime() > from).slice(0, 40).map(r => ({k: r.key, t: r.at.getTime(), s: cut(r.title, 80)})) : [];
   const sig = S.settings.mailUrl + JSON.stringify(items);
-  if (sig === lastPush && !again) return;
+  if (sig === lastPush && !(again && on)) return;
   try {
     await gasPost({action: "reminders", items});
     lastPush = sig;
@@ -1475,7 +1482,9 @@ function renderReminders() {
   const er = $("#emailRem"), on = !!S.settings.mailUrl;
   er.disabled = !on;
   er.checked = on && !!S.settings.emailReminders;
-  $("#emailRemNote").textContent = on ? "Emails go to " + (S.settings.mailEmail || "your Gmail") + " within about 5 minutes of the set time." : "Needs Gmail connected in Settings.";
+  $("#emailRemNote").textContent = !on ? "Off. Reminders only pop up on your devices. Email needs Google connected in Settings."
+    : S.settings.emailReminders ? "Emails go to " + (S.settings.mailEmail || "your Gmail") + " within about 5 minutes of the set time."
+    : "Off. Reminders only pop up on your devices, and no email is sent.";
   fill($("#alertList"), S.alerts.map(alertRow), "Nothing has rung recently.");
   const now = Date.now(), until = now + 30 * 864e5;
   fill($("#upcomingList"), allReminders().filter(r => r.at.getTime() > now && r.at.getTime() < until).map(upRow), "No reminders in the next 30 days. Use the bell on any task or payment, or add one above.");
@@ -1693,9 +1702,11 @@ $("#gmailOpts").addEventListener("submit", e => {
 });
 $("#gmailSync").addEventListener("click", () => syncMail(true));
 $("#gmailOff").addEventListener("click", async () => {
-  if (!(await confirmBox("Disconnect this device from Google? Everything on this device stays here, but it stops syncing, mail stops coming in, and emailed reminders stop. Other linked devices keep working, and set the emailed reminders again within the hour.", "Disconnect"))) return;
+  const mailing = !!S.settings.emailReminders;
+  if (!(await confirmBox("Disconnect this device from Google? Everything on this device stays here, but it stops syncing and mail stops coming in."
+    + (mailing ? " Emailed reminders stop too. Other linked devices keep working, and set the emailed reminders again within the hour." : " Other linked devices keep working."), "Disconnect"))) return;
   if (S.sync.dirty) await syncData(false); // hand over what is still waiting, so the other devices get it
-  try { await gasPost({action: "reminders", items: []}); } catch (e) { /* the script may already be gone */ }
+  if (lastPush) { try { await gasPost({action: "reminders", items: []}); } catch (e) { /* the script may already be gone */ } }
   S.settings.mailUrl = ""; S.settings.mailEmail = ""; S.settings.lastMailSync = 0; mailError = ""; syncError = ""; lastPush = "";
   S.sync = {rev: "", dirty: false, last: 0};
   clearTimeout(syncTimer);

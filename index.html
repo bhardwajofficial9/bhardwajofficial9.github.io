@@ -211,7 +211,7 @@
         <h3>Google: sync and Gmail</h3>
         <p id="gmailState"></p>
         <div class="stack" id="gmailSetup">
-          <p class="muted">One connection to your own Google account keeps Savera the same on your phone and your computer, brings work mail into Office work, and emails your reminders.</p>
+          <p class="muted">One connection to your own Google account keeps Savera the same on your phone and your computer, and brings work mail into Office work. It can also email your reminders, but only if you tick that in Reminders.</p>
           <p class="sub-head">Set it up once, on one device</p>
           <ol class="steps">
             <li>Press <button type="button" id="copyScript">Copy connector script</button> <span class="muted" id="copyState"></span></li>
@@ -231,7 +231,7 @@
             <div class="f wide"><label for="linkCode">Link from your other device</label><input id="linkCode" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#link=…"></div>
             <button class="primary" type="submit">Link this device</button>
           </form>
-          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script also reads the subject, sender and first lines of recent inbox mail, and emails your reminders to you. It only answers requests that carry your private key, which is already inside the copied script. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail, emails you, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
+          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script also reads the subject, sender and first lines of recent inbox mail. It emails your reminders to you only if you tick that in Reminders, and sends no mail otherwise. It only answers requests that carry your private key, which is already inside the copied script. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail, emails you if you asked it to, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
         </div>
         <div class="stack" id="gmailOn" hidden>
           <p id="syncState" role="status"></p>
