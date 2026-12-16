@@ -83,23 +83,36 @@ const LANE_KEYS = Object.keys(LANES);
 const CATS = ["Material", "Transport", "Salary", "Rent", "Utilities", "Food", "Personal", "Other"];
 const DEFAULT_QUERY = "in:inbox category:primary newer_than:3d";
 
+const Sync = window.SaveraSync; // sync.js: change stamps and the rules for joining two devices' data
+
 function blank() {
   return {
     v: 1,
     settings: {name: "", extra: 0, mailUrl: "", mailKey: "", mailEmail: "", mailQuery: DEFAULT_QUERY, emailReminders: true, lastMailSync: 0},
     tasks: [], payables: [], accounts: [], expenses: [], reminders: [], alerts: [],
-    fired: {}, mailSeen: {}
+    fired: {}, mailSeen: {},
+    gone: {}, stamp: {},                    // deletions and setting changes, so other devices can follow them
+    sync: {rev: "", dirty: false, last: 0}  // this device's place in the sync; never sent anywhere
   };
 }
 function normalize(d) {
   const b = blank();
   if (!d || typeof d !== "object") return b;
+  const plain = x => !!x && typeof x === "object" && !Array.isArray(x);
   const clean = arr => (Array.isArray(arr) ? arr : []).filter(x => x && typeof x === "object" && typeof x.id === "string");
-  for (const k of ["tasks", "payables", "accounts", "expenses", "reminders", "alerts"]) b[k] = clean(d[k]);
+  for (const k of Sync.COLLS) b[k] = clean(d[k]);
   for (const t of b.tasks) if (!LANES[t.lane]) t.lane = "office";
-  if (d.settings && typeof d.settings === "object") Object.assign(b.settings, d.settings);
-  if (d.fired && typeof d.fired === "object") b.fired = d.fired;
-  if (d.mailSeen && typeof d.mailSeen === "object") b.mailSeen = d.mailSeen;
+  if (plain(d.settings)) Object.assign(b.settings, d.settings);
+  if (plain(d.fired)) b.fired = d.fired;
+  if (plain(d.mailSeen)) b.mailSeen = d.mailSeen;
+  if (plain(d.gone)) b.gone = d.gone;
+  if (plain(d.stamp)) b.stamp = d.stamp;
+  else {
+    // Data from before sync existed: anything already changed from the default should beat an untouched default elsewhere.
+    const def = blank().settings;
+    for (const f of Sync.FIELDS) if (b.settings[f] !== def[f]) b.stamp[f] = 1;
+  }
+  if (plain(d.sync)) b.sync = {rev: typeof d.sync.rev === "string" ? d.sync.rev : "", dirty: !!d.sync.dirty, last: Number(d.sync.last) || 0};
   return b;
 }
 function load() {
@@ -107,8 +120,12 @@ function load() {
   catch (e) { return blank(); }
 }
 let S = load();
+let snap = Sync.snapshot(S); // what was last saved, to tell what a save changes
+let changeSeq = 0;
+let syncTimer = null, syncBusy = false, syncQueued = false, syncError = "";
 let storageOK = true;
 function save() {
+  if (Sync.track(S, snap, Date.now())) { changeSeq++; S.sync.dirty = true; queueSync(); }
   try { localStorage.setItem(KEY, JSON.stringify(S)); storageOK = true; }
   catch (e) { storageOK = false; }
 }
@@ -118,7 +135,7 @@ function commit() {
   render();
   schedulePush();
 }
-window.addEventListener("storage", e => { if (e.key === KEY && e.newValue) { S = load(); render(); } });
+window.addEventListener("storage", e => { if (e.key === KEY && e.newValue) { S = load(); snap = Sync.snapshot(S); render(); } });
 
 /* -------------------------------------------------------------- small UI kit */
 let toastTimer;
@@ -290,8 +307,10 @@ function beep() {
   } catch (e) { /* sound is optional */ }
 }
 // Rings everything whose time has come. Runs every 20 s and when the tab comes back.
+let lastTick = 0;
 function tick() {
   const now = Date.now(), rang = [];
+  lastTick = now;
   let marked = false;
   for (const r of allReminders()) {
     const t = r.at.getTime();
@@ -299,7 +318,9 @@ function tick() {
     S.fired[r.key] = now; marked = true;
     if (r.ref.type !== "reminder" && t < (r.created || 0) - 60000) continue; // its time had already passed when it was added: stay silent
     rang.push(r);
-    S.alerts.unshift({id: uid(), title: r.title, kind: r.kind, at: t});
+    // The id comes from the reminder, so two devices that both ring it end up with one entry, not two.
+    S.alerts = S.alerts.filter(x => x.id !== "al-" + r.key);
+    S.alerts.unshift({id: "al-" + r.key, title: r.title, kind: r.kind, at: t});
     if (r.ref.type === "reminder") {
       const it = S.reminders.find(x => x.id === r.ref.id);
       if (it) {
@@ -324,54 +345,104 @@ function tick() {
 }
 function dropAlert(id) { S.alerts = S.alerts.filter(x => x.id !== id); commit(); }
 
-/* --------------------------------------------------- Gmail connector (Apps Script) */
+/* ------------------------------------------------- Google connector (Apps Script) */
 // The script the user pastes into script.new. It runs in their own Google account.
+// It is kept as plain as possible: all the joining of data happens in the app (sync.js),
+// so the app can be improved without the user having to paste the script again.
 const SCRIPT_TEMPLATE = String.raw`/**
- * Savera - Gmail connector. Runs in YOUR Google account.
- * It lets your Savera app do two things:
- *   1. read the subject, sender and first lines of recent inbox mail
- *   2. email your reminders to you at the time you set
- * It does not delete or change any mail, and it only emails you.
+ * Savera - Google connector. Runs in YOUR Google account.
+ * It lets your Savera app do three things:
+ *   1. keep your Savera data in one file in your Google Drive, "Savera data.json",
+ *      so that your phone and your computer show the same thing
+ *   2. read the subject, sender and first lines of recent inbox mail
+ *   3. email your reminders to you at the time you set
+ * It does not delete or change any mail, it only emails you, and the only
+ * Drive file it reads or writes is the one it creates.
  */
 var KEY = '__KEY__';
+var FILE_NAME = 'Savera data.json';
 
-function doGet(e) {
-  var p = (e && e.parameter) || {};
-  if (p.key !== KEY) return out({ ok: false, error: 'bad_key' });
-  if (p.action === 'ping') return out({ ok: true, email: Session.getEffectiveUser().getEmail() });
-  if (p.action === 'mail') {
-    var max = Math.min(Math.max(parseInt(p.max, 10) || 20, 1), 30);
-    var threads = GmailApp.search(p.q || 'in:inbox category:primary newer_than:3d', 0, max);
-    var list = threads.map(function (th) {
-      var msgs = th.getMessages();
-      var m = msgs[msgs.length - 1];
-      return {
-        id: th.getId(),
-        subject: th.getFirstMessageSubject() || '(no subject)',
-        from: m.getFrom(),
-        date: th.getLastMessageDate().getTime(),
-        snippet: (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 180),
-        link: th.getPermalink()
-      };
-    });
-    return out({ ok: true, threads: list });
-  }
-  return out({ ok: false, error: 'unknown_action' });
+function doGet() {
+  return ContentService.createTextOutput('The Savera connector is running.');
 }
 
 function doPost(e) {
   var b;
   try { b = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad_json' }); }
   if (!b || b.key !== KEY) return out({ ok: false, error: 'bad_key' });
-  if (b.action === 'reminders') {
-    var items = (b.items || []).slice(0, 40).map(function (x) {
-      return { k: String(x.k).slice(0, 60), t: Number(x.t) || 0, s: String(x.s).slice(0, 80) };
-    }).filter(function (x) { return x.t > 0; });
-    PropertiesService.getScriptProperties().setProperty('reminders', JSON.stringify(items));
-    ensureTrigger();
-    return out({ ok: true, count: items.length });
+  try {
+    if (b.action === 'ping') return out({ ok: true, v: 2, email: Session.getEffectiveUser().getEmail() });
+    if (b.action === 'sync') return out(syncData(b));
+    if (b.action === 'mail') return out({ ok: true, threads: recentMail(b.q, b.max) });
+    if (b.action === 'reminders') return out({ ok: true, count: saveReminders(b.items) });
+  } catch (err) {
+    return out({ ok: false, error: 'script_error', detail: String((err && err.message) || err).slice(0, 200) });
   }
   return out({ ok: false, error: 'unknown_action' });
+}
+
+// Keeps one copy of the app's data. A device says which version it last saw ("base").
+// If that is still the current one, the data it sends is stored. If another device has
+// saved since then, nothing is stored and the current data goes back, for the app to join up.
+function syncData(b) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { ok: false, error: 'busy' };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var rev = props.getProperty('rev') || '';
+    var file = rev ? dataFile(props) : null;
+    if (rev && !file) rev = ''; // the file was deleted: start again from what the devices hold
+    if (String(b.base || '') !== rev) return { ok: true, rev: rev, data: file ? file.getBlob().getDataAsString() : '' };
+    if (typeof b.data !== 'string') return { ok: true, rev: rev };
+    if (file) {
+      file.setContent(b.data);
+    } else {
+      file = DriveApp.createFile(FILE_NAME, b.data, MimeType.PLAIN_TEXT);
+      props.setProperty('fileId', file.getId());
+    }
+    rev = Utilities.getUuid();
+    props.setProperty('rev', rev);
+    return { ok: true, rev: rev };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function dataFile(props) {
+  var id = props.getProperty('fileId');
+  if (!id) return null;
+  try {
+    var f = DriveApp.getFileById(id);
+    return f.isTrashed() ? null : f;
+  } catch (err) {
+    return null;
+  }
+}
+
+function recentMail(q, max) {
+  max = Math.min(Math.max(parseInt(max, 10) || 20, 1), 30);
+  var threads = GmailApp.search(q || 'in:inbox category:primary newer_than:3d', 0, max);
+  return threads.map(function (th) {
+    var msgs = th.getMessages();
+    var m = msgs[msgs.length - 1];
+    return {
+      id: th.getId(),
+      subject: th.getFirstMessageSubject() || '(no subject)',
+      from: m.getFrom(),
+      date: th.getLastMessageDate().getTime(),
+      snippet: (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 180),
+      link: th.getPermalink()
+    };
+  });
+}
+
+function saveReminders(list) {
+  var items = (list || []).slice(0, 40).map(function (x) {
+    return { k: String(x.k).slice(0, 60), t: Number(x.t) || 0, s: String(x.s).slice(0, 80) };
+  }).filter(function (x) { return x.t > 0; });
+  PropertiesService.getScriptProperties().setProperty('reminders', JSON.stringify(items));
+  ensureTrigger();
+  return items.length;
 }
 
 // Runs every 5 minutes and emails you the reminders whose time has come.
@@ -412,30 +483,221 @@ const connectorScript = () => SCRIPT_TEMPLATE.replace("__KEY__", S.settings.mail
 async function readReply(res) {
   let j;
   try { j = JSON.parse(await res.text()); } catch (e) { throw new Error("not_json"); }
-  if (!j || !j.ok) throw new Error((j && j.error) || "failed");
+  if (!j || !j.ok) {
+    const err = new Error((j && j.error) || "failed");
+    err.detail = j && j.detail;
+    throw err;
+  }
   return j;
 }
-async function gasGet(params) {
-  const qs = new URLSearchParams(Object.assign({key: S.settings.mailKey}, params));
-  return readReply(await fetch(S.settings.mailUrl + "?" + qs, {redirect: "follow"}));
-}
+// Every request is a POST with the key in its body, so the key never sits in a web address.
 async function gasPost(body) {
-  // text/plain keeps this a "simple" request, which Apps Script web apps accept cross-origin.
-  return readReply(await fetch(S.settings.mailUrl, {method: "POST", redirect: "follow", headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(Object.assign({key: S.settings.mailKey}, body))}));
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 45000);
+  try {
+    // text/plain keeps this a "simple" request, which Apps Script web apps accept cross-origin.
+    return await readReply(await fetch(S.settings.mailUrl, {method: "POST", redirect: "follow", signal: stop.signal, headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(Object.assign({key: S.settings.mailKey}, body))}));
+  } finally { clearTimeout(timer); }
 }
-function mailErrorText(err) {
+function gasErrorText(err, what) {
   const m = err && err.message;
   if (m === "bad_key") return "The script has a different key. Copy the script from Settings again, paste it over the old one, and deploy a new version.";
+  if (m === "unknown_action") return "The script in your Google account is an older one. Copy the script from Settings again, paste it over the old one, and deploy a new version.";
   if (m === "not_json") return "Google did not return data. In the deployment, set \"Who has access\" to Anyone and deploy again.";
-  if (err instanceof TypeError) return "Could not reach the Gmail script. Check the internet connection, and that the deployment's access is set to Anyone.";
-  return "Gmail check failed (" + (m || "unknown error") + ").";
+  if (m === "busy") return "Google was busy. It will try again shortly.";
+  if (m === "script_error") return "The script in your Google account reported an error: " + cut(err.detail || "unknown", 160);
+  if (m === "too_big") return "There is too much data to sync. Delete old entries you no longer need.";
+  if (err && err.name === "AbortError") return "Google took too long to answer. It will try again shortly.";
+  if (err instanceof TypeError) {
+    return navigator.onLine === false
+      ? "You are offline."
+      : "Could not reach your Google script. Check the internet connection, and that the deployment's access is set to Anyone.";
+  }
+  return what + " failed (" + (m || "unknown error") + ").";
 }
+
+/* ------------------------------------------------------ sync between devices */
+// One copy of the data lives in the user's Google Drive, through their own script.
+// Each device keeps everything too, so the app still works offline and sends changes later.
+const SYNC_MAX = 8 * 1024 * 1024;
+function queueSync(ms) {
+  if (!S.settings.mailUrl) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncData(false), ms == null ? 2500 : ms);
+}
+// Takes a joined document as this device's data.
+function adopt(d) {
+  for (const c of Sync.COLLS) S[c] = d[c];
+  for (const t of S.tasks) if (!LANES[t.lane]) t.lane = "office";
+  S.gone = d.gone; S.stamp = d.stamp; S.fired = d.fired; S.mailSeen = d.mailSeen;
+  Object.assign(S.settings, d.settings);
+  snap = Sync.snapshot(S);
+}
+// Resolves to true when this device and Google hold the same data. Never rejects.
+let syncRun = null;
+function syncData(manual) {
+  if (!S.settings.mailUrl) return Promise.resolve(false);
+  if (syncRun) { syncQueued = true; return syncRun; } // one at a time; whoever asks meanwhile waits for the same run
+  const run = syncRun = runSync(manual).catch(() => false);
+  run.then(() => { if (syncRun === run) syncRun = null; syncBusy = false; });
+  return run;
+}
+async function runSync(manual) {
+  syncBusy = true; syncQueued = false;
+  clearTimeout(syncTimer);
+  renderSyncState();
+  let pulled = false, done = false, failed = "";
+  try {
+    for (let round = 0; round < 5 && !done; round++) {
+      const seq = changeSeq, sending = S.sync.dirty || !S.sync.rev;
+      const req = {action: "sync", base: S.sync.rev};
+      if (sending) {
+        req.data = JSON.stringify(Sync.doc(S));
+        if (req.data.length > SYNC_MAX) throw new Error("too_big");
+      }
+      const j = await gasPost(req);
+      if (typeof j.rev !== "string") throw new Error("bad_reply");
+      const was = S.sync.rev + (S.sync.dirty ? "+" : "");
+      let joined = false;
+      if (typeof j.data === "string") {
+        // Another device has saved since this one last looked: nothing was stored. Join the two copies.
+        let theirs = null;
+        try { theirs = j.data ? JSON.parse(j.data) : null; } catch (e) { /* unreadable: this device's copy replaces it */ }
+        const m = Sync.merge(Sync.clean(Sync.doc(S)), Sync.clean(theirs), Date.now());
+        if (m.pull) { adopt(m.doc); pulled = joined = true; }
+        S.sync.rev = j.rev;
+        S.sync.dirty = m.push;
+      } else {
+        S.sync.rev = j.rev;
+        if (sending) S.sync.dirty = changeSeq !== seq; // false unless something was changed while it was being sent
+      }
+      if (joined || was !== S.sync.rev + (S.sync.dirty ? "+" : "")) { S.sync.last = Date.now(); save(); }
+      done = !S.sync.dirty && !!S.sync.rev;
+    }
+    if (done) S.sync.last = Date.now();
+  } catch (err) {
+    failed = gasErrorText(err, "Sync");
+  }
+  syncError = failed;
+  syncBusy = false;
+  if (pulled) { render(); schedulePush(); } else renderSyncState();
+  if (manual) toast(failed || (done ? "Everything is in sync." : "Still syncing. It will finish shortly."));
+  if (!failed && (syncQueued || S.sync.dirty)) queueSync(syncQueued ? 300 : 5000);
+  return done;
+}
+function syncStateText() {
+  if (syncBusy) return "Syncing…";
+  if (syncError) return syncError + (S.sync.dirty ? " Your changes are safe on this device and will be sent when it works again." : "");
+  if (S.sync.dirty) return "Changes on this device are waiting to be sent.";
+  return S.sync.last ? "In sync with your Google Drive · checked " + relTime(S.sync.last - 1000) : "Not synced yet.";
+}
+function renderSyncState() {
+  const on = !!S.settings.mailUrl;
+  $("#syncState").textContent = on ? syncStateText() : "";
+  $("#syncNow").disabled = syncBusy;
+  const brief = !storageOK ? "Not saving: storage is blocked."
+    : !on ? "Saved on this device"
+    : syncBusy ? "Syncing…" : syncError ? "Sync is waiting. See Settings." : S.sync.dirty ? "Changes waiting to sync" : S.sync.last ? "Synced " + relTime(S.sync.last - 1000) : "Connected to Google";
+  $("#sideSync").textContent = brief; // shown beside the menu on a wide screen
+  $("#homeSync").textContent = brief; // and under Home on a phone, where there is no side menu
+}
+
+/* ------------------------------------------------- linking another device */
+// The link carries the script address and the key after the "#", which browsers never send to a server.
+const GAS_URL = /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/;
+const QR_SRC = "https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js";
+const QR_HASH = "sha384-8FWZA6BGMXhsfO+BLtrJK0We6gg5o1JyO8xQm6peWDEUs17ACA5ziE/NIAkl9z2k";
+const linkAddress = () => location.origin + location.pathname + "#link=" + btoa(S.settings.mailUrl + " " + S.settings.mailKey).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function readLink(text) {
+  let code = String(text || "").trim();
+  const at = code.indexOf("#link=");
+  if (at >= 0) code = code.slice(at + 6);
+  try {
+    const parts = atob(code.replace(/-/g, "+").replace(/_/g, "/")).split(" ");
+    if (parts.length === 2 && GAS_URL.test(parts[0]) && /^[0-9a-f]{40}$/.test(parts[1])) return {url: parts[0], key: parts[1]};
+  } catch (e) { /* not a link code */ }
+  return null;
+}
+// A link from another device was opened here, or typed into the address bar while the app was open.
+// The key is taken out of the address bar and the history first; then the user is asked before anything is linked.
+function takeLink() {
+  if (!/^#link=/.test(location.hash)) return false;
+  const found = readLink(location.hash);
+  history.replaceState(null, "", location.pathname + location.search);
+  route();
+  if (found) linkDevice(found);
+  else toast("That link is not complete. Copy it again from Settings on your other device.");
+  return true;
+}
+let linking = false;
+async function linkDevice(found) {
+  if (linking) return;
+  if (S.settings.mailUrl === found.url && S.settings.mailKey === found.key) { toast("This device is already linked."); return; }
+  const question = S.settings.mailUrl
+    ? "This device is connected to a different Google script. Switch it to the one in this link? What is on this device is kept and joined with the data in Google."
+    : "Link this device to your Savera data in Google? What is on this device now is kept and joined with it.";
+  if (!(await confirmBox(question, "Link this device"))) return;
+  linking = true;
+  const prev = {url: S.settings.mailUrl, key: S.settings.mailKey, email: S.settings.mailEmail};
+  S.settings.mailUrl = found.url; S.settings.mailKey = found.key;
+  toast("Linking…");
+  try {
+    const j = await gasPost({action: "ping"});
+    S.settings.mailEmail = cut(j.email, 120);
+    S.settings.lastMailSync = 0;
+    S.sync = {rev: "", dirty: true, last: 0};
+    mailError = ""; syncError = ""; lastPush = "";
+    commit();
+    const ok = await syncData(false);
+    toast(ok ? "This device is linked. Your data is here." : "Linked. " + (syncError || "The first sync is still running."));
+    syncMail(false);
+  } catch (err) {
+    S.settings.mailUrl = prev.url; S.settings.mailKey = prev.key; S.settings.mailEmail = prev.email;
+    save(); render();
+    toast(gasErrorText(err, "Linking"));
+  }
+  linking = false;
+}
+let qrLib = null;
+function loadQr() {
+  if (!qrLib) qrLib = new Promise((resolve, reject) => {
+    const el = document.createElement("script");
+    el.src = QR_SRC;
+    el.integrity = QR_HASH; // the browser refuses the file if it is not byte for byte the one this was checked against
+    el.crossOrigin = "anonymous";
+    el.onload = () => (typeof window.qrcode === "function" ? resolve(window.qrcode) : reject(new Error("load_failed")));
+    el.onerror = () => { qrLib = null; el.remove(); reject(new Error("load_failed")); };
+    document.head.append(el);
+  });
+  return qrLib;
+}
+async function drawLinkCode() {
+  const canvas = $("#linkQr"), note = $("#linkQrNote");
+  canvas.hidden = true;
+  note.textContent = "Drawing the code…";
+  try {
+    const make = await loadQr(), qr = make(0, "M");
+    qr.addData(linkAddress());
+    qr.make();
+    const n = qr.getModuleCount(), quiet = 4, cell = Math.max(3, Math.floor(288 / (n + quiet * 2)));
+    canvas.width = canvas.height = (n + quiet * 2) * cell;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height); // always dark on white, so cameras can read it in dark mode too
+    ctx.fillStyle = "#000000";
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+    canvas.hidden = false;
+    note.textContent = "";
+  } catch (e) {
+    note.textContent = "The code could not be drawn, because that needs the internet once. Use Copy link instead.";
+  }
+}
+
+/* ------------------------------------------------------------ mail to tasks */
 let syncing = false, mailError = "";
 async function syncMail(manual) {
   if (!S.settings.mailUrl || syncing) return;
   syncing = true; renderMailBar();
   try {
-    const j = await gasGet({action: "mail", q: S.settings.mailQuery || DEFAULT_QUERY, max: 20});
+    const j = await gasPost({action: "mail", q: S.settings.mailQuery || DEFAULT_QUERY, max: 20});
     let added = 0;
     for (const th of (Array.isArray(j.threads) ? j.threads : [])) {
       if (!th || typeof th.id !== "string") continue;
@@ -446,7 +708,10 @@ async function syncMail(manual) {
       const open = S.tasks.find(t => t.source === "mail" && t.mail && t.mail.id === th.id && !t.done);
       if (open) { open.note = snippet; open.mail.from = from; }
       else {
-        S.tasks.push({id: uid(), lane: "office", title: (seen ? "New reply: " : "") + subject, note: snippet, due: "", remindAt: "", priority: "normal", done: false, doneAt: 0, created: Date.now(), source: "mail", mail: {id: th.id, from, link}});
+        // The id comes from the mail itself, so two devices that both see it make one task, not two.
+        const id = "mail-" + th.id + "-" + date;
+        if (S.tasks.some(t => t.id === id) || S.gone[id]) { S.mailSeen[th.id] = date; continue; }
+        S.tasks.push({id, lane: "office", title: (seen ? "New reply: " : "") + subject, note: snippet, due: "", remindAt: "", priority: "normal", done: false, doneAt: 0, created: Date.now(), source: "mail", mail: {id: th.id, from, link}});
         added++;
       }
       S.mailSeen[th.id] = date;
@@ -464,7 +729,7 @@ async function syncMail(manual) {
     } else if (manual) toast("No new mail work.");
   } catch (err) {
     syncing = false;
-    mailError = mailErrorText(err);
+    mailError = gasErrorText(err, "Gmail check");
     render();
     if (manual) toast(mailError);
   }
@@ -474,15 +739,16 @@ try { lastPush = localStorage.getItem(KEY + ".push") || ""; } catch (e) { /* sto
 function schedulePush() {
   if (!S.settings.mailUrl) return;
   clearTimeout(pushTimer);
-  pushTimer = setTimeout(pushReminders, 4000);
+  pushTimer = setTimeout(() => pushReminders(false), 4000);
 }
 // Hands the upcoming reminders to the script so it can email them while this app is closed.
-async function pushReminders() {
+// "again" sends them even when nothing changed here, in case another device cleared them.
+async function pushReminders(again) {
   if (!S.settings.mailUrl) return;
   const from = Date.now() - 10 * 60000;
   const items = S.settings.emailReminders ? allReminders().filter(r => r.at.getTime() > from).slice(0, 40).map(r => ({k: r.key, t: r.at.getTime(), s: cut(r.title, 80)})) : [];
   const sig = S.settings.mailUrl + JSON.stringify(items);
-  if (sig === lastPush) return;
+  if (sig === lastPush && !again) return;
   try {
     await gasPost({action: "reminders", items});
     lastPush = sig;
@@ -1223,19 +1489,21 @@ function renderSettings() {
   $("#gmailSetup").hidden = on;
   $("#gmailOn").hidden = !on;
   $("#gmailState").textContent = on
-    ? "Connected" + (S.settings.mailEmail ? " as " + S.settings.mailEmail : "") + ". " + (mailError || (S.settings.lastMailSync ? "Last checked " + relTime(S.settings.lastMailSync) + "." : ""))
-    : "Not connected. Five steps, done once, about three minutes.";
+    ? "Connected" + (S.settings.mailEmail ? " as " + S.settings.mailEmail : "") + ". " + (mailError || (S.settings.lastMailSync ? "Mail last checked " + relTime(S.settings.lastMailSync) + "." : ""))
+    : "Not connected. This device keeps its own data until you connect it.";
+  if (!on) $("#linkBox").hidden = true;
   const q = $("#gmailQuery");
   if (document.activeElement !== q) q.value = S.settings.mailQuery || DEFAULT_QUERY;
   const txt = connectorScript(), ta = $("#scriptText");
   if (ta.value !== txt) ta.value = txt;
-  $("#storeNote").textContent = storageOK
-    ? "Everything you enter is saved in this browser on this device. Download a backup now and then, and before you clear browser data."
-    : "This browser is blocking storage, so nothing can be saved. Leave private mode or allow site data for this page.";
+  $("#storeNote").textContent = !storageOK
+    ? "This browser is blocking storage, so nothing can be saved. Leave private mode or allow site data for this page."
+    : on ? "Everything you enter is saved in this browser and in the file \"Savera data.json\" in your Google Drive. A backup file is still worth downloading now and then."
+    : "Everything you enter is saved in this browser on this device. Download a backup now and then, and before you clear browser data.";
 }
 function renderChrome() {
   $$(".alert-count").forEach(el => { el.hidden = !S.alerts.length; el.textContent = S.alerts.length; });
-  $("#sideSync").textContent = !storageOK ? "Not saving: storage is blocked." : S.settings.mailUrl ? (S.settings.lastMailSync ? "Gmail checked " + relTime(S.settings.lastMailSync) : "Gmail connected") : "Saved on this device";
+  renderSyncState();
 }
 function render() {
   renderHome(); renderLanes(); renderMailBar(); renderPayments(); renderCards(); renderExpenses(); renderReminders(); renderSettings(); renderChrome();
@@ -1250,7 +1518,7 @@ function route() {
   document.title = name === "home" ? "Savera" : $("#v-" + name + " h2").textContent + " · Savera";
   renderHome(); // the arc is sized from the visible hero
 }
-window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
+window.addEventListener("hashchange", () => { if (!takeLink()) route(); window.scrollTo(0, 0); });
 
 /* ------------------------------------------------------------------- wiring */
 $$("dialog [data-close]").forEach(b => b.addEventListener("click", () => closeDlg(b.closest("dialog"))));
@@ -1378,18 +1646,45 @@ $("#gmailForm").addEventListener("submit", async e => {
   btn.disabled = true; btn.textContent = "Connecting…";
   S.settings.mailUrl = url;
   try {
-    const j = await gasGet({action: "ping"});
+    const j = await gasPost({action: "ping"});
     S.settings.mailEmail = cut(j.email, 120);
-    mailError = "";
+    S.sync = {rev: "", dirty: true, last: 0};
+    mailError = ""; syncError = "";
     commit();
-    toast("Gmail connected.");
+    toast("Connected to Google.");
     $("#gmailUrl").value = "";
-    syncMail(true);
+    await syncData(false);
+    if (syncError) toast(syncError);
+    syncMail(!syncError);
   } catch (err) {
     S.settings.mailUrl = prev;
-    toast(mailErrorText(err));
+    save();
+    toast(err && err.message === "bad_key"
+      ? "That script was set up from another device and carries its key. On that device open Settings, press \"Link another device\", and use its link here instead."
+      : gasErrorText(err, "Connecting"));
   }
   btn.disabled = false; btn.textContent = "Connect";
+});
+$("#linkForm").addEventListener("submit", e => {
+  e.preventDefault();
+  const found = readLink($("#linkCode").value);
+  if (!found) { toast("That is not a Savera link. Copy it again from Settings on your other device."); return; }
+  $("#linkCode").value = "";
+  linkDevice(found);
+});
+$("#syncNow").addEventListener("click", () => syncData(true));
+$("#linkShow").addEventListener("click", () => {
+  $("#linkBox").hidden = false;
+  $("#linkShare").hidden = !navigator.share;
+  drawLinkCode();
+});
+$("#linkHide").addEventListener("click", () => { $("#linkBox").hidden = true; });
+$("#linkCopy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(linkAddress()); toast("Link copied. Send it only to yourself."); }
+  catch (e) { toast("Could not copy here. Use the code with your phone's camera instead."); }
+});
+$("#linkShare").addEventListener("click", async () => {
+  try { await navigator.share({title: "Savera", text: "Link for my other device", url: linkAddress()}); } catch (e) { /* closed without sharing */ }
 });
 $("#gmailOpts").addEventListener("submit", e => {
   e.preventDefault();
@@ -1398,10 +1693,13 @@ $("#gmailOpts").addEventListener("submit", e => {
 });
 $("#gmailSync").addEventListener("click", () => syncMail(true));
 $("#gmailOff").addEventListener("click", async () => {
-  if (!(await confirmBox("Disconnect Gmail? Mail tasks already in Office work stay. Emailed reminders stop.", "Disconnect"))) return;
+  if (!(await confirmBox("Disconnect this device from Google? Everything on this device stays here, but it stops syncing, mail stops coming in, and emailed reminders stop. Other linked devices keep working, and set the emailed reminders again within the hour.", "Disconnect"))) return;
+  if (S.sync.dirty) await syncData(false); // hand over what is still waiting, so the other devices get it
   try { await gasPost({action: "reminders", items: []}); } catch (e) { /* the script may already be gone */ }
-  S.settings.mailUrl = ""; S.settings.mailEmail = ""; S.settings.lastMailSync = 0; mailError = ""; lastPush = "";
-  commit(); toast("Gmail disconnected.");
+  S.settings.mailUrl = ""; S.settings.mailEmail = ""; S.settings.lastMailSync = 0; mailError = ""; syncError = ""; lastPush = "";
+  S.sync = {rev: "", dirty: false, last: 0};
+  clearTimeout(syncTimer);
+  commit(); toast("This device is disconnected from Google.");
 });
 
 $("#exportBtn").addEventListener("click", () => {
@@ -1417,8 +1715,24 @@ $("#importFile").addEventListener("change", async e => {
   let data = null;
   try { data = JSON.parse(await file.text()); } catch (err) { /* handled below */ }
   if (!data || typeof data !== "object" || !Array.isArray(data.tasks)) { toast("That file is not a Savera backup."); return; }
-  if (!(await confirmBox("Replace everything on this device with the backup \"" + file.name + "\"? What is here now will be lost.", "Replace"))) return;
-  S = normalize(data); ensureKey(); commit(); toast("Backup restored.");
+  const linked = !!S.settings.mailUrl;
+  if (!(await confirmBox("Replace everything on this device with the backup \"" + file.name + "\"? What is here now will be lost."
+    + (linked ? " This device syncs with Google, so your other linked devices will change to match the backup too." : ""), "Replace"))) return;
+  const was = {url: S.settings.mailUrl, key: S.settings.mailKey, email: S.settings.mailEmail, rev: S.sync.rev};
+  S = normalize(data);
+  if (linked) {
+    // Stay on this device's connection. The save below stamps everything the backup changes as new, so it reaches the other devices.
+    S.settings.mailUrl = was.url; S.settings.mailKey = was.key; S.settings.mailEmail = was.email;
+    S.sync = {rev: was.rev, dirty: true, last: 0};
+  } else {
+    // Not linked before: nothing to tell other devices. If the backup brings a connection, its data is joined with Google's by its own dates.
+    if (!GAS_URL.test(S.settings.mailUrl)) { S.settings.mailUrl = ""; S.settings.mailEmail = ""; } // a file must not be able to point the app at some other server
+    snap = Sync.snapshot(S);
+    S.sync = {rev: "", dirty: !!S.settings.mailUrl, last: 0};
+  }
+  mailError = ""; syncError = ""; lastPush = "";
+  ensureKey(); commit(); toast("Backup restored.");
+  if (S.settings.mailUrl) syncData(false);
 });
 let installEvent = null;
 window.addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvent = e; $("#installRow").hidden = false; });
@@ -1439,13 +1753,28 @@ route();
 if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
   navigator.serviceWorker.register("sw.js").then(r => { swReg = r; }).catch(() => { /* the app works without it */ });
 }
-setTimeout(tick, 1200);
-setInterval(tick, 20000);
-setInterval(() => { if (!document.hidden) render(); }, 60000); // moves the sun and refreshes "in 5 min" labels
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { tick(); render(); } });
+const wait = ms => new Promise(done => setTimeout(done, ms));
+// Rings what is due. After a long pause (app just opened, or the device slept) it first asks Google
+// what the other devices already rang, so an old reminder does not ring a second time here.
+let tickGate = null;
+function tickNow() {
+  if (tickGate) return;
+  if (S.settings.mailUrl && Date.now() - lastTick > 90000) {
+    tickGate = Promise.race([syncData(false), wait(8000)]).then(() => { tickGate = null; tick(); });
+  } else tick();
+}
+setTimeout(() => { tickNow(); (tickGate || Promise.resolve()).then(() => { syncMail(false); pushReminders(true); }); }, S.settings.mailUrl ? 300 : 1200);
+setInterval(tickNow, 20000);
+setInterval(() => { if (!document.hidden) { render(); syncData(false); } }, 60000); // moves the sun, refreshes "in 5 min" labels, picks up other devices' changes
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { tickNow(); render(); syncData(false); }
+  else if (S.sync.dirty) syncData(false); // going to the background: send what is waiting
+});
+window.addEventListener("online", () => syncData(false));
 let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderHome, 150); });
-setTimeout(() => syncMail(false), 2500);
 setInterval(() => syncMail(false), 5 * 60000);
-schedulePush();
+setInterval(() => pushReminders(true), 3600000);
+
+takeLink();
 })();
