@@ -1846,13 +1846,37 @@ function tickNow() {
     tickGate = Promise.race([syncData(false), wait(8000)]).then(() => { tickGate = null; tick(); });
   } else tick();
 }
+// A tab or installed app that is left open keeps running the code it started with, and after an update
+// that leaves it out of step with the other devices. So it looks for a newer version on the server now and
+// then and loads it, but never while a dialog is open or something is being typed.
+let bootVersion = 0, versionAt = 0;
+const busyTyping = () => {
+  const a = document.activeElement;
+  return !!document.querySelector("dialog[open]") || (!!a && /^(INPUT|TEXTAREA)$/.test(a.tagName) && !/^(checkbox|radio|file)$/.test(a.type) && !!a.value);
+};
+async function checkVersion() {
+  if (!/^https?:$/.test(location.protocol) || Date.now() - versionAt < 60000) return;
+  versionAt = Date.now();
+  try {
+    const r = await fetch("app.js", {method: "HEAD", cache: "no-store"});
+    const t = r.ok ? Date.parse(r.headers.get("last-modified") || "") : 0;
+    if (!t) return;
+    if (!bootVersion) { bootVersion = t; return; }
+    if (t <= bootVersion || busyTyping()) return;
+    // Fetch the app's files fresh first, so the reload cannot pick the old ones out of the browser's cache.
+    await Promise.all(["./", "styles.css", "parse.js", "sync.js", "app.js"].map(f => fetch(f, {cache: "reload"}).catch(() => null)));
+    if (!busyTyping()) location.reload();
+  } catch (e) { /* offline: it looks again later */ }
+}
 setTimeout(() => { tickNow(); (tickGate || Promise.resolve()).then(() => { syncMail(false); pushReminders(true); }); }, S.settings.mailUrl ? 300 : 1200);
 setInterval(tickNow, 20000);
 setInterval(() => { if (!document.hidden) { render(); syncData(false); } }, 60000); // moves the sun, refreshes "in 5 min" labels, picks up other devices' changes
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) { tickNow(); render(); syncData(false); }
+  if (!document.hidden) { tickNow(); render(); syncData(false); checkVersion(); }
   else if (S.sync.dirty) syncData(false); // going to the background: send what is waiting
 });
+checkVersion();
+setInterval(checkVersion, 20 * 60000);
 window.addEventListener("online", () => syncData(false));
 let resizeTimer;
 window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderHome, 150); });
