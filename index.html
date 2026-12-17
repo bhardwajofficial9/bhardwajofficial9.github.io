@@ -74,7 +74,7 @@
 
     <!-- TASKS -->
     <section class="view" id="v-tasks">
-      <header class="vh"><h2>Tasks</h2><p class="muted">Three desks. Work that arrives by mail lands in Office work.</p></header>
+      <header class="vh"><h2>Tasks</h2><p class="muted">Three desks: office work, business and personal.</p></header>
       <form class="panel add" id="taskForm">
         <fieldset class="seg">
           <legend class="sr">Which desk</legend>
@@ -179,6 +179,7 @@
       <header class="vh"><h2>Reminders</h2><p class="muted">Tasks, payments and bills with a reminder show up here. You can also add one on its own.</p></header>
       <div class="panel">
         <h3>How reminders reach you</h3>
+        <label class="check"><input type="checkbox" id="ringHere"><span>Ring reminders on this device</span></label>
         <p id="notifState"></p>
         <div class="btn-row">
           <button type="button" class="primary" id="notifEnable">Turn on notifications</button>
@@ -211,11 +212,11 @@
         <h3>Google: sync and Gmail</h3>
         <p id="gmailState"></p>
         <div class="stack" id="gmailSetup">
-          <p class="muted">One connection to your own Google account keeps Savera the same on your phone and your computer, and brings work mail into Office work. It can also email your reminders, but only if you tick that in Reminders.</p>
+          <p class="muted">One connection to your own Google account keeps Savera the same on your phone and your computer. It can also turn work mail into tasks and email your reminders, but only if you switch those on.</p>
           <p class="sub-head">Set it up once, on one device</p>
           <ol class="steps">
             <li>Press <button type="button" id="copyScript">Copy connector script</button> <span class="muted" id="copyState"></span></li>
-            <li>Open <a href="https://script.new" target="_blank" rel="noopener">script.new</a> while signed in to the Google account you get work mail on. Delete the code shown there, paste the script, and press Save.</li>
+            <li>Open <a href="https://script.new" target="_blank" rel="noopener">script.new</a> while signed in to the Google account you want to keep your data in. Delete the code shown there, paste the script, and press Save.</li>
             <li>Press <b>Deploy</b>, then <b>New deployment</b>. Click the gear and choose <b>Web app</b>. Set "Execute as" to <b>Me</b> and "Who has access" to <b>Anyone</b>. Press Deploy.</li>
             <li>Google asks you to authorise the script for Gmail and Drive. Pick your account, press <b>Advanced</b>, then <b>Go to the project (unsafe)</b>, then <b>Allow</b>. Google shows that warning for every personal script it has not reviewed.</li>
             <li>Copy the <b>Web app URL</b> it gives you, paste it below and press Connect straight away. The script trusts the first device that connects, and after that only devices you link from it.</li>
@@ -231,7 +232,7 @@
             <div class="f wide"><label for="linkCode">Link from your other device</label><input id="linkCode" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#link=…"></div>
             <button class="primary" type="submit">Link this device</button>
           </form>
-          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script also reads the subject, sender and first lines of recent inbox mail. It emails your reminders to you only if you tick that in Reminders, and sends no mail otherwise. It only answers requests that carry your private key. The key is not written in the script: the first device you connect hands it over, and the script keeps it. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail, emails you if you asked it to, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
+          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script reads the subject, sender and first lines of recent inbox mail only while "Turn recent inbox mail into tasks" is ticked here. It emails your reminders to you only if you tick that in Reminders, and sends no mail otherwise. It only answers requests that carry your private key. The key is not written in the script: the first device you connect hands it over, and the script keeps it. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail and emails you if you switched those on, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
         </div>
         <div class="stack" id="gmailOn" hidden>
           <p id="syncState" role="status"></p>
@@ -253,13 +254,16 @@
               <p class="small err">Whoever has this link can read and change your Savera data. Send it only to yourself.</p>
             </div>
           </div>
-          <form class="add" id="gmailOpts">
+          <p class="sub-head">Mail</p>
+          <label class="check"><input type="checkbox" id="mailOn"><span>Turn recent inbox mail into tasks in Office work</span></label>
+          <p class="muted small" id="mailOnNote"></p>
+          <form class="add" id="gmailOpts" hidden>
             <div class="f wide"><label for="gmailQuery">Which mail becomes a task (a Gmail search)</label><input id="gmailQuery" maxlength="200" autocomplete="off"></div>
             <button type="submit">Save search</button>
             <button type="button" id="gmailSync">Check now</button>
-            <button type="button" id="gmailOff">Disconnect this device</button>
           </form>
-          <p class="muted small">Mail is checked every 5 minutes while this app is open. Each new thread becomes one task in Office work, with a link back to the mail.</p>
+          <div class="btn-row" id="mailClearRow" hidden><button type="button" id="mailClear"></button></div>
+          <div class="btn-row"><button type="button" id="gmailOff">Disconnect this device</button></div>
         </div>
       </div>
 

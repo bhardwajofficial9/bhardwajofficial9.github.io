@@ -8,7 +8,7 @@
 "use strict";
 
 const COLLS = ["tasks", "payables", "accounts", "expenses", "reminders", "alerts"];
-const FIELDS = ["name", "extra", "mailQuery", "emailReminders"]; // the settings that travel between devices
+const FIELDS = ["name", "extra", "mailQuery", "emailReminders", "mailTasks"]; // the settings that travel between devices
 const GONE_MS = 180 * 864e5; // how long a deletion is remembered
 
 const isObj = x => !!x && typeof x === "object" && !Array.isArray(x);
@@ -47,6 +47,7 @@ function cleanSettings(s) {
   if (typeof s.extra === "number" && isFinite(s.extra) && s.extra >= 0) out.extra = s.extra;
   if (typeof s.mailQuery === "string" && s.mailQuery) out.mailQuery = s.mailQuery.slice(0, 200);
   if (typeof s.emailReminders === "boolean") out.emailReminders = s.emailReminders;
+  if (typeof s.mailTasks === "boolean") out.mailTasks = s.mailTasks;
   return out;
 }
 

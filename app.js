@@ -88,7 +88,9 @@ const Sync = window.SaveraSync; // sync.js: change stamps and the rules for join
 function blank() {
   return {
     v: 2,
-    settings: {name: "", extra: 0, mailUrl: "", mailKey: "", mailEmail: "", mailQuery: DEFAULT_QUERY, emailReminders: false, lastMailSync: 0},
+    // mailTasks: turning inbox mail into tasks, off unless switched on in Settings (shared between devices).
+    // ringHere: whether this device rings reminders. It stays on the device and is never synced.
+    settings: {name: "", extra: 0, mailUrl: "", mailKey: "", mailEmail: "", mailQuery: DEFAULT_QUERY, emailReminders: false, mailTasks: false, ringHere: true, lastMailSync: 0},
     tasks: [], payables: [], accounts: [], expenses: [], reminders: [], alerts: [],
     fired: {}, mailSeen: {},
     gone: {}, stamp: {},                    // deletions and setting changes, so other devices can follow them
@@ -103,6 +105,8 @@ function normalize(d) {
   for (const k of Sync.COLLS) b[k] = clean(d[k]);
   for (const t of b.tasks) if (!LANES[t.lane]) t.lane = "office";
   if (plain(d.settings)) Object.assign(b.settings, d.settings);
+  b.settings.mailTasks = b.settings.mailTasks === true;
+  b.settings.ringHere = b.settings.ringHere !== false;
   if (plain(d.fired)) b.fired = d.fired;
   if (plain(d.mailSeen)) b.mailSeen = d.mailSeen;
   if (plain(d.gone)) b.gone = d.gone;
@@ -309,17 +313,23 @@ function beep() {
     });
   } catch (e) { /* sound is optional */ }
 }
+// Whether this device rings reminders. A device with this off leaves every reminder untouched,
+// so that a device which does ring (the phone, say) still gets to ring it.
+const ringsHere = () => S.settings.ringHere !== false;
+// A bill or task whose time had already passed when it was added never rings.
+const silent = r => r.ref.type !== "reminder" && r.at.getTime() < (r.created || 0) - 60000;
 // Rings everything whose time has come. Runs every 20 s and when the tab comes back.
 let lastTick = 0;
 function tick() {
   const now = Date.now(), rang = [];
   lastTick = now;
+  if (!ringsHere()) return;
   let marked = false;
   for (const r of allReminders()) {
     const t = r.at.getTime();
     if (t > now || S.fired[r.key]) continue;
     S.fired[r.key] = now; marked = true;
-    if (r.ref.type !== "reminder" && t < (r.created || 0) - 60000) continue; // its time had already passed when it was added: stay silent
+    if (silent(r)) continue;
     rang.push(r);
     // The id comes from the reminder, so two devices that both ring it end up with one entry, not two.
     S.alerts = S.alerts.filter(x => x.id !== "al-" + r.key);
@@ -723,7 +733,7 @@ async function drawLinkCode() {
 /* ------------------------------------------------------------ mail to tasks */
 let syncing = false, mailError = "";
 async function syncMail(manual) {
-  if (!S.settings.mailUrl || syncing) return;
+  if (!S.settings.mailUrl || !S.settings.mailTasks || syncing) return; // mail is only read when the user switched mail tasks on
   syncing = true; renderMailBar();
   try {
     const j = await gasPost({action: "mail", q: S.settings.mailQuery || DEFAULT_QUERY, max: 20});
@@ -836,7 +846,7 @@ function buildFolders(host, home) {
 }
 function renderLanes() {
   const emptyText = {
-    office: S.settings.mailUrl ? "Nothing on the office desk." : "Nothing on the office desk. Connect Gmail in Settings and mail work lands here.",
+    office: "Nothing on the office desk.",
     business: "No business tasks yet.",
     personal: "No personal tasks yet."
   };
@@ -879,6 +889,8 @@ function openTask(id) {
 }
 function renderMailBar() {
   const bar = $("#mailBar");
+  bar.hidden = !S.settings.mailTasks; // mail tasks are off unless switched on in Settings: nothing to show
+  if (bar.hidden) { bar.replaceChildren(); return; }
   if (!S.settings.mailUrl) {
     bar.replaceChildren(icon("mail"), h("span", null, "Mail work can land in Office work by itself."), h("a", {class: "btn-link", href: "#settings"}, "Connect Gmail"));
     return;
@@ -1481,8 +1493,9 @@ function alertRow(a) {
     h("div", {class: "row-side"}, snooze("+10 min", () => new Date(Date.now() + 600e3)), snooze("+1 hour", () => new Date(Date.now() + 3600e3)), snooze("Tomorrow 10 am", () => dayAt(1, 10)),
       h("button", {type: "button", class: "primary", onclick: () => dropAlert(a.id)}, "Dismiss")));
 }
-function upRow(r) {
-  const side = [h("span", {class: "tag quiet"}, relTime(r.at.getTime())), h("a", {class: "btn-link", href: calLink(r.title, r.at), target: "_blank", rel: "noopener"}, "Add to Google Calendar")];
+function upRow(r, waiting) {
+  const side = waiting ? [h("span", {class: "tag warn"}, "Due " + relTime(r.at.getTime()) + ", not rung yet")]
+    : [h("span", {class: "tag quiet"}, relTime(r.at.getTime())), h("a", {class: "btn-link", href: calLink(r.title, r.at), target: "_blank", rel: "noopener"}, "Add to Google Calendar")];
   if (r.ref.type !== "account") side.push(h("button", {type: "button", onclick: () => openRem(r.ref)}, "Change"));
   if (r.ref.type === "reminder") side.push(h("button", {type: "button", class: "ghost icon-btn", "aria-label": "Delete reminder " + r.title, title: "Delete", onclick: () => removeItem("reminders", r.ref.id, "Reminder")}, icon("x")));
   return h("div", {class: "row nocheck"},
@@ -1490,8 +1503,12 @@ function upRow(r) {
     h("div", {class: "row-side"}, side));
 }
 function renderReminders() {
-  const st = $("#notifState"), en = $("#notifEnable"), te = $("#notifTest");
-  if (!notifSupported()) {
+  const st = $("#notifState"), en = $("#notifEnable"), te = $("#notifTest"), ring = ringsHere();
+  $("#ringHere").checked = ring;
+  if (!ring) {
+    st.textContent = "Reminders do not ring on this device. They ring on your other devices where this is ticked, and show up below once they have rung.";
+    en.hidden = true; te.hidden = true;
+  } else if (!notifSupported()) {
     st.textContent = "This page cannot show system notifications here. Reminders still ring inside the app while it is open.";
     en.hidden = true; te.hidden = true;
   } else if (Notification.permission === "granted") {
@@ -1511,21 +1528,32 @@ function renderReminders() {
     : S.settings.emailReminders ? "Emails go to " + (S.settings.mailEmail || "your Gmail") + " within about 5 minutes of the set time."
     : "Off. Reminders only pop up on your devices, and no email is sent.";
   fill($("#alertList"), S.alerts.map(alertRow), "Nothing has rung recently.");
-  const now = Date.now(), until = now + 30 * 864e5;
-  fill($("#upcomingList"), allReminders().filter(r => r.at.getTime() > now && r.at.getTime() < until).map(upRow), "No reminders in the next 30 days. Use the bell on any task or payment, or add one above.");
+  const now = Date.now(), until = now + 30 * 864e5, all = allReminders();
+  // On a device that does not ring, what is due but has not rung anywhere yet is still listed, so it is not out of sight.
+  const waiting = ring ? [] : all.filter(r => { const t = r.at.getTime(); return t <= now && t > now - 7 * 864e5 && !S.fired[r.key] && !silent(r); });
+  fill($("#upcomingList"), waiting.map(r => upRow(r, true)).concat(all.filter(r => r.at.getTime() > now && r.at.getTime() < until).map(r => upRow(r, false))),
+    "No reminders in the next 30 days. Use the bell on any task or payment, or add one above.");
 }
 
 /* ----------------------------------------------------------------- settings */
 function renderSettings() {
   const n = $("#nameInput");
   if (document.activeElement !== n) n.value = S.settings.name || "";
-  const on = !!S.settings.mailUrl;
+  const on = !!S.settings.mailUrl, mail = on && !!S.settings.mailTasks;
   $("#gmailSetup").hidden = on;
   $("#gmailOn").hidden = !on;
   $("#gmailState").textContent = on
-    ? "Connected" + (S.settings.mailEmail ? " as " + S.settings.mailEmail : "") + ". " + (mailError || (S.settings.lastMailSync ? "Mail last checked " + relTime(S.settings.lastMailSync) + "." : ""))
+    ? "Connected" + (S.settings.mailEmail ? " as " + S.settings.mailEmail : "") + "." + (mail ? " " + (mailError || (S.settings.lastMailSync ? "Mail last checked " + relTime(S.settings.lastMailSync) + "." : "")) : "")
     : "Not connected. This device keeps its own data until you connect it.";
   if (!on) $("#linkBox").hidden = true;
+  $("#mailOn").checked = mail;
+  $("#mailOnNote").textContent = mail
+    ? "Mail is checked every 5 minutes while this app is open. Each new thread becomes one task in Office work, with a link back to the mail."
+    : "Off. Savera does not read your mail.";
+  $("#gmailOpts").hidden = !mail;
+  const fromMail = S.tasks.filter(t => t.source === "mail").length;
+  $("#mailClearRow").hidden = mail || !fromMail;
+  $("#mailClear").textContent = "Remove the " + fromMail + (fromMail === 1 ? " task" : " tasks") + " that came from mail";
   const q = $("#gmailQuery");
   if (document.activeElement !== q) q.value = S.settings.mailQuery || DEFAULT_QUERY;
   const txt = connectorScript(), ta = $("#scriptText");
@@ -1585,7 +1613,8 @@ $("#remDlgForm").addEventListener("submit", e => {
   if (!d || d.getTime() <= Date.now()) { $("#remDlgErr").hidden = false; return; }
   if (it) it[refField(remTarget)] = value;
   closeDlg($("#remDlg")); commit();
-  if (notifSupported() && Notification.permission === "default") toast("Reminder set for " + fmtWhen(d) + ".", "Turn on notifications", () => { location.hash = "#reminders"; });
+  if (!ringsHere()) toast("Reminder set for " + fmtWhen(d) + ". It rings on your other devices, not on this one.");
+  else if (notifSupported() && Notification.permission === "default") toast("Reminder set for " + fmtWhen(d) + ".", "Turn on notifications", () => { location.hash = "#reminders"; });
   else toast("Reminder set for " + fmtWhen(d) + ".");
 });
 $("#remDlgClear").addEventListener("click", () => {
@@ -1643,7 +1672,7 @@ $("#remForm").addEventListener("submit", e => {
   S.reminders.push({id: uid(), title: $("#remTitle").value.trim(), at: d.getTime() > Date.now() ? at : advance(at, repeat), repeat, created: Date.now()});
   commit();
   e.target.reset();
-  toast("Reminder added.");
+  toast(ringsHere() ? "Reminder added." : "Reminder added. It rings on your other devices, not on this one.");
 });
 $("#notifEnable").addEventListener("click", async () => {
   try { await Notification.requestPermission(); } catch (e) { /* older browsers */ }
@@ -1656,6 +1685,8 @@ $("#notifTest").addEventListener("click", async () => {
   toast(ok ? "Test sent. Look for the pop-up." : "The browser did not show it. Check that notifications are allowed for this site.");
 });
 $("#emailRem").addEventListener("change", e => { S.settings.emailReminders = e.target.checked; commit(); });
+// Kept on this device only. Switching it back on rings whatever became due in the meantime.
+$("#ringHere").addEventListener("change", e => { S.settings.ringHere = e.target.checked; save(); render(); if (e.target.checked) tickNow(); });
 
 $("#nameInput").addEventListener("input", e => { S.settings.name = e.target.value.slice(0, 40); save(); renderHome(); });
 $("#copyScript").addEventListener("click", async () => {
@@ -1726,9 +1757,24 @@ $("#gmailOpts").addEventListener("submit", e => {
   commit(); toast("Search saved."); syncMail(true);
 });
 $("#gmailSync").addEventListener("click", () => syncMail(true));
+$("#mailOn").addEventListener("change", e => {
+  S.settings.mailTasks = e.target.checked;
+  mailError = "";
+  commit();
+  if (e.target.checked) syncMail(true);
+});
+$("#mailClear").addEventListener("click", async () => {
+  const gone = S.tasks.filter(t => t.source === "mail");
+  if (!gone.length) return;
+  const what = gone.length + (gone.length === 1 ? " task" : " tasks");
+  if (!(await confirmBox("Remove the " + what + " that came from mail" + (S.settings.mailUrl ? ", on all your linked devices" : "") + "? Your mail itself is not touched.", "Remove"))) return;
+  S.tasks = S.tasks.filter(t => t.source !== "mail");
+  commit();
+  toast(what + " removed.", "Undo", () => { S.tasks = S.tasks.concat(gone); commit(); });
+});
 $("#gmailOff").addEventListener("click", async () => {
   const mailing = !!S.settings.emailReminders;
-  if (!(await confirmBox("Disconnect this device from Google? Everything on this device stays here, but it stops syncing and mail stops coming in."
+  if (!(await confirmBox("Disconnect this device from Google? Everything on this device stays here, but it stops syncing" + (S.settings.mailTasks ? " and mail stops coming in." : ".")
     + (mailing ? " Emailed reminders stop too. Other linked devices keep working, and set the emailed reminders again within the hour." : " Other linked devices keep working."), "Disconnect"))) return;
   if (S.sync.dirty) await syncData(false); // hand over what is still waiting, so the other devices get it
   if (lastPush) { try { await gasPost({action: "reminders", items: []}); } catch (e) { /* the script may already be gone */ } }
@@ -1754,8 +1800,9 @@ $("#importFile").addEventListener("change", async e => {
   const linked = !!S.settings.mailUrl;
   if (!(await confirmBox("Replace everything on this device with the backup \"" + file.name + "\"? What is here now will be lost."
     + (linked ? " This device syncs with Google, so your other linked devices will change to match the backup too." : ""), "Replace"))) return;
-  const was = {url: S.settings.mailUrl, key: S.settings.mailKey, email: S.settings.mailEmail, rev: S.sync.rev};
+  const was = {url: S.settings.mailUrl, key: S.settings.mailKey, email: S.settings.mailEmail, rev: S.sync.rev, ring: S.settings.ringHere};
   S = normalize(data);
+  S.settings.ringHere = was.ring; // whether this device rings is this device's own choice, not the backup's
   if (linked) {
     // Stay on this device's connection. The save below stamps everything the backup changes as new, so it reaches the other devices.
     S.settings.mailUrl = was.url; S.settings.mailKey = was.key; S.settings.mailEmail = was.email;
@@ -1795,7 +1842,7 @@ const wait = ms => new Promise(done => setTimeout(done, ms));
 let tickGate = null;
 function tickNow() {
   if (tickGate) return;
-  if (S.settings.mailUrl && Date.now() - lastTick > 90000) {
+  if (ringsHere() && S.settings.mailUrl && Date.now() - lastTick > 90000) {
     tickGate = Promise.race([syncData(false), wait(8000)]).then(() => { tickGate = null; tick(); });
   } else tick();
 }
