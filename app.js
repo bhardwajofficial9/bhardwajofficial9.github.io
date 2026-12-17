@@ -363,17 +363,41 @@ const SCRIPT_TEMPLATE = String.raw`/**
  * It does not delete or change any mail, it only emails you, and the only
  * Drive file it reads or writes is the one it creates.
  */
-var KEY = '__KEY__';
 var FILE_NAME = 'Savera data.json';
 
 function doGet() {
   return ContentService.createTextOutput('The Savera connector is running.');
 }
 
+// There is no key written in this script. The first Savera device that connects hands
+// over its private key; the script keeps it and from then on answers only requests
+// that carry that key. Other devices get it through "Link another device" in the app.
+function keyOk(b) {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('key');
+  if (key) return b.key === key;
+  if (b.action !== 'ping' || !/^[0-9a-f]{40}$/.test(String(b.key))) return false;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return false;
+  try {
+    key = props.getProperty('key');
+    if (!key) { key = String(b.key); props.setProperty('key', key); }
+    return b.key === key;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Only if you have lost every linked device: choose forgetKey in the function list above
+// and press Run. The next device that connects becomes the first one again.
+function forgetKey() {
+  PropertiesService.getScriptProperties().deleteProperty('key');
+}
+
 function doPost(e) {
   var b;
   try { b = JSON.parse(e.postData.contents); } catch (err) { return out({ ok: false, error: 'bad_json' }); }
-  if (!b || b.key !== KEY) return out({ ok: false, error: 'bad_key' });
+  if (!b || !keyOk(b)) return out({ ok: false, error: 'bad_key' });
   try {
     if (b.action === 'ping') return out({ ok: true, v: 2, email: Session.getEffectiveUser().getEmail() });
     if (b.action === 'sync') return out(syncData(b));
@@ -482,7 +506,8 @@ function ensureKey() {
   S.settings.mailKey = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
   save();
 }
-const connectorScript = () => SCRIPT_TEMPLATE.replace("__KEY__", S.settings.mailKey);
+// The script carries no secret: this device's key goes to it in the first request, never in the script text.
+const connectorScript = () => SCRIPT_TEMPLATE;
 
 async function readReply(res) {
   let j;
@@ -504,7 +529,7 @@ async function gasPost(body) {
 }
 function gasErrorText(err, what) {
   const m = err && err.message;
-  if (m === "bad_key") return "The script has a different key. Copy the script from Settings again, paste it over the old one, and deploy a new version.";
+  if (m === "bad_key") return "The script in your Google account is tied to another key. Link this device again from a device that still works (Settings, then Link another device).";
   if (m === "unknown_action") return "The script in your Google account is an older one. Copy the script from Settings again, paste it over the old one, and deploy a new version.";
   if (m === "not_json") return "Google did not return data. In the deployment, set \"Who has access\" to Anyone and deploy again.";
   if (m === "busy") return "Google was busy. It will try again shortly.";
@@ -1669,7 +1694,7 @@ $("#gmailForm").addEventListener("submit", async e => {
     S.settings.mailUrl = prev;
     save();
     toast(err && err.message === "bad_key"
-      ? "That script was set up from another device and carries its key. On that device open Settings, press \"Link another device\", and use its link here instead."
+      ? "That script is already tied to another device. On that device open Settings, press \"Link another device\", and use its link here instead."
       : gasErrorText(err, "Connecting"));
   }
   btn.disabled = false; btn.textContent = "Connect";

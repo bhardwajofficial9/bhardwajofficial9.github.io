@@ -218,7 +218,7 @@
             <li>Open <a href="https://script.new" target="_blank" rel="noopener">script.new</a> while signed in to the Google account you get work mail on. Delete the code shown there, paste the script, and press Save.</li>
             <li>Press <b>Deploy</b>, then <b>New deployment</b>. Click the gear and choose <b>Web app</b>. Set "Execute as" to <b>Me</b> and "Who has access" to <b>Anyone</b>. Press Deploy.</li>
             <li>Google asks you to authorise the script for Gmail and Drive. Pick your account, press <b>Advanced</b>, then <b>Go to the project (unsafe)</b>, then <b>Allow</b>. Google shows that warning for every personal script it has not reviewed.</li>
-            <li>Copy the <b>Web app URL</b> it gives you and paste it below.</li>
+            <li>Copy the <b>Web app URL</b> it gives you, paste it below and press Connect straight away. The script trusts the first device that connects, and after that only devices you link from it.</li>
           </ol>
           <details><summary>See the script before you paste it</summary><textarea id="scriptText" readonly rows="12" aria-label="Connector script"></textarea></details>
           <form class="add" id="gmailForm">
@@ -231,7 +231,7 @@
             <div class="f wide"><label for="linkCode">Link from your other device</label><input id="linkCode" required autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…#link=…"></div>
             <button class="primary" type="submit">Link this device</button>
           </form>
-          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script also reads the subject, sender and first lines of recent inbox mail. It emails your reminders to you only if you tick that in Reminders, and sends no mail otherwise. It only answers requests that carry your private key, which is already inside the copied script. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail, emails you if you asked it to, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
+          <p class="muted small">The script runs inside your own Google account. Your Savera data is kept there in one file, "Savera data.json" in your Google Drive, and on your own devices. The script also reads the subject, sender and first lines of recent inbox mail. It emails your reminders to you only if you tick that in Reminders, and sends no mail otherwise. It only answers requests that carry your private key. The key is not written in the script: the first device you connect hands it over, and the script keeps it. Google's permission screen lists full Gmail and Drive access, because that is the level its script service asks for. The script itself only reads recent mail, emails you if you asked it to, and uses the one Drive file it creates. You can delete the script from script.google.com at any time.</p>
         </div>
         <div class="stack" id="gmailOn" hidden>
           <p id="syncState" role="status"></p>
