@@ -1868,7 +1868,11 @@ async function checkVersion() {
     if (!busyTyping()) location.reload();
   } catch (e) { /* offline: it looks again later */ }
 }
-setTimeout(() => { tickNow(); (tickGate || Promise.resolve()).then(() => { syncMail(false); pushReminders(true); }); }, S.settings.mailUrl ? 300 : 1200);
+setTimeout(() => {
+  tickNow();
+  if (!tickGate) syncData(false); // a device that does not ring still fetches the other devices' changes as it opens
+  (tickGate || Promise.resolve()).then(() => { syncMail(false); pushReminders(true); });
+}, S.settings.mailUrl ? 300 : 1200);
 setInterval(tickNow, 20000);
 setInterval(() => { if (!document.hidden) { render(); syncData(false); } }, 60000); // moves the sun, refreshes "in 5 min" labels, picks up other devices' changes
 document.addEventListener("visibilitychange", () => {
